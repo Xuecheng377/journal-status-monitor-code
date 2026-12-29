@@ -100,11 +100,18 @@ async function schedule() {
 const actions = {
   check: readCloud,
   save: async ({ input }) => {
+    const before = (await load(store)).settings.token;
     const result = await saveSettings(store, input);
     if (result.problem) return result;
     await schedule();
     await readCloud();
-    return { problem: (await load(store)).state.error };
+    const { settings, state } = await load(store);
+    const token = settings.token !== before ? "new" : input.token ? "same" : "kept";
+    if (state.error || !settings.token || !settings.codeRepo) return { problem: state.error, token };
+    // Reading the list takes fewer permissions than the other pages need.
+    const { mail, schedule: times } = await readSettings(store);
+    const refused = [mail, times].filter((part) => part.permission);
+    return { token, ...(refused.length && { lacking: { problem: refused[0].problem, permission: refused.map((part) => part.permission).join(" 和 ") } }) };
   },
   seen: async ({ seen }) => {
     await markSeen(store, seen);

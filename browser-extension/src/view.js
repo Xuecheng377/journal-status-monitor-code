@@ -24,7 +24,7 @@ export function showProblem(node, { problem, permission }, retry) {
   node.className = "result bad";
   if (!permission) return node.replaceChildren(problem);
   return node.replaceChildren(
-    `${problem}。点进你的 Token，把 ${permission} 改成 Read and write，再回来重试。`,
+    `${problem}。在 GitHub 上点进这个 Token，在 Repository permissions 里把 ${permission} 改成 Read and write 并保存，再回来重试。如果改好的是另一个 Token，请到“设置”里粘贴那一个。`,
     el("a", { href: "https://github.com/settings/personal-access-tokens", target: "_blank", rel: "noreferrer" }, "去 GitHub 改权限"),
     ...(retry ? [el("a", { href: "#", onclick: (event) => (event.preventDefault(), retry()) }, "重试")] : []),
   );

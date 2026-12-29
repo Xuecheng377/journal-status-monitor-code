@@ -2,6 +2,7 @@
 // list, and writes the monitor's settings: Secrets and repository variables. It
 // changes the state only to watch an ended paper again.
 
+import { dateText } from "./model.js";
 import { RUNS } from "./schedule.js";
 import { seal } from "./seal.js";
 
@@ -67,12 +68,20 @@ export async function fetchRuns({ token, codeRepo }) {
   }
 }
 
+/** Which token was refused, by the date that GitHub's list of tokens shows, and GitHub's own words. */
+async function refusal(response, repo, permission) {
+  const expires = Date.parse(response.headers.get("github-authentication-token-expiration") || "");
+  const { message } = await response.json().catch(() => ({}));
+  const token = `扩展里存的 Token${expires ? `（${dateText(expires)} 到期）` : " "}`;
+  return `${token}没有 ${repo} 的 ${permission} 读写权限（GitHub 回答 ${response.status}${message ? `：${message}` : ""}）`;
+}
+
 /** A request that needs `permission` for `repo`; errors carry its name when it is lacking. */
 async function call(repo, permission, path, token, options) {
   const response = await request(`/repos/${repo}${path}`, token, options);
   if (response.ok) return response;
   const denied = response.status === 403 || response.status === 404;
-  const error = new Error(denied ? `Token 没有 ${repo} 的 ${permission} 读写权限` : explain(response, repo));
+  const error = new Error(denied ? await refusal(response, repo, permission) : explain(response, repo));
   error.permission = denied ? permission : "";
   error.missing = response.status === 404;
   error.refused = response.status < 500;

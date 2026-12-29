@@ -206,8 +206,8 @@ async function answering(replies, task) {
   const real = globalThis.fetch;
   globalThis.fetch = async (url, { method = "GET", body }) => {
     asked.push([method, url.replace("https://api.github.com/repos/", ""), body && JSON.parse(body)]);
-    const [status, content] = replies.shift();
-    return new Response(content === undefined ? null : JSON.stringify(content), { status });
+    const [status, content, headers] = replies.shift();
+    return new Response(content === undefined ? null : JSON.stringify(content), { status, headers });
   };
   try {
     return { result: await task(), asked };
@@ -227,6 +227,14 @@ test("all pages of variables are read, and a new one is created", async () => {
   const refused = await answering([[403, {}]], () => setVariable(GITHUB, "A", "1"));
   assert.deepEqual([refused.error.permission, refused.asked.length], ["Variables", 1]);
   assert.equal((await answering([[401, {}]], () => setVariable(GITHUB, "A", "1"))).error.permission, "");
+});
+
+test("a refusal tells which token it was and what GitHub said", async () => {
+  const headers = { "github-authentication-token-expiration": "2027-12-29 04:00:00 UTC" };
+  const { error } = await answering([[403, { message: "Resource not accessible" }, headers]], () => fetchVariables(GITHUB));
+  assert.equal(error.message, "扩展里存的 Token（2027-12-29 到期）没有 a/code 的 Variables 读写权限（GitHub 回答 403：Resource not accessible）");
+  const bare = await answering([[404]], () => fetchVariables(GITHUB));
+  assert.equal(bare.error.message, "扩展里存的 Token 没有 a/code 的 Variables 读写权限（GitHub 回答 404）");
 });
 
 test("the manuscript file keeps its characters and form, and a clash is tried once more", async () => {

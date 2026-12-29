@@ -148,6 +148,8 @@ const HANDOVER = {
   denied: "Token 没有 Variables 写入权限，所以浏览器查过以后，云端仍会照常再查一次。不影响结果。",
 };
 
+const TOKEN = { new: "已换成刚填的 Token", same: "填的 Token 和原来的一样", kept: "仍用原来的 Token" };
+
 async function fillForm() {
   const { settings } = await load(chrome.storage.local);
   form.minutes.replaceChildren(...INTERVALS.map((value) => el("option", { value }, `${value} 分钟`)));
@@ -190,7 +192,7 @@ form.addEventListener("submit", async (event) => {
   button.disabled = true;
   $("result").className = "result";
   $("result").textContent = "正在保存…";
-  const { problem } = await send("save", {
+  const { problem, token, lacking } = await send("save", {
     input: {
       token: form.token.value,
       stateRepo: form.stateRepo.value,
@@ -209,8 +211,9 @@ form.addEventListener("submit", async (event) => {
   form.token.value = "";
   await fillForm();
   const { settings } = await load(chrome.storage.local);
+  if (lacking) return showProblem($("result"), { ...lacking, problem: `已保存，${TOKEN[token]}。能读稿件列表，但${lacking.problem}` });
   $("result").className = "result good";
-  $("result").textContent = settings.token ? `已保存。GitHub 连接正常，现在共有 ${records.length} 篇稿件。` : "已保存。";
+  $("result").textContent = settings.token ? `已保存。GitHub 连接正常，现在共有 ${records.length} 篇稿件，${TOKEN[token]}。` : "已保存。";
 });
 
 $("clear").addEventListener("click", async () => {
