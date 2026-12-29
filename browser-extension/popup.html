@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>期刊稿件状态</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="popup">
+    <header>
+      <strong>期刊稿件状态</strong>
+      <button id="refresh" class="quiet" type="button">刷新</button>
+      <button id="open" type="button">全部稿件</button>
+    </header>
+    <p id="health" class="health" role="status"></p>
+    <p id="error" class="error" role="alert" hidden></p>
+    <main id="list"></main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

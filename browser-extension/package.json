@@ -1,0 +1,7 @@
+{
+  "name": "journal-status-browser-extension",
+  "private": true,
+  "type": "module",
+  "description": "Edge/Chrome toolbar view of journal-status-monitor. No build step.",
+  "scripts": { "test": "node --import ./test/setup.js --test test/*.test.js" }
+}

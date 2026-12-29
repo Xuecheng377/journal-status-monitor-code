@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>期刊稿件状态</title>
+    <link rel="icon" href="icons/32.png" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="panel">
+    <header>
+      <strong>期刊稿件状态</strong>
+      <nav>
+        <a id="tab-papers" href="#papers">稿件</a>
+        <a id="tab-accounts" href="#accounts">投稿账号</a>
+        <a id="tab-settings" href="#settings">设置</a>
+      </nav>
+      <p id="health" class="health" role="status"></p>
+      <button id="refresh" type="button">刷新</button>
+    </header>
+    <p id="error" class="error" role="alert" hidden></p>
+    <p id="demo" class="notice" hidden>这些是虚构的示例稿件。<a href="#accounts">添加投稿账号</a><button id="demo-off" class="quiet" type="button">关掉示例</button></p>
+
+    <main id="papers">
+      <div id="filters" class="filters" role="group" aria-label="筛选稿件"></div>
+      <div class="tools">
+        <input id="query" type="search" placeholder="搜索题目、稿件号、期刊或状态" aria-label="搜索稿件" />
+        <button id="export" class="quiet" type="button">导出 Markdown</button>
+      </div>
+      <div id="list"></div>
+    </main>
+
+    <main id="accounts" hidden>
+      <section class="box">
+        <h2>投稿账号</h2>
+        <p id="account-note" class="result" role="status"></p>
+        <div id="account-list"></div>
+        <div class="actions"><button id="account-add" type="button" hidden>添加账号</button></div>
+        <form id="account-form" autocomplete="off" hidden>
+          <h3 id="account-title"></h3>
+          <fieldset id="which">
+            <legend>期刊</legend>
+            <input name="find" type="search" placeholder="搜索，例如 TIE 或 Fuzzy" aria-label="搜索期刊" />
+            <div id="journals" class="journals"></div>
+            <p id="picked" class="muted" role="status"></p>
+            <details>
+              <summary>列表里没有？填网址</summary>
+              <label>投稿系统登录页<input name="url" inputmode="url" spellcheck="false" placeholder="https://mc.manuscriptcentral.com/tie-ieee" /><small>任何用 ScholarOne（manuscriptcentral.com）的期刊都可以，不限 IEEE。</small></label>
+            </details>
+          </fieldset>
+          <label>登录邮箱或用户名<input name="email" autocomplete="off" spellcheck="false" /></label>
+          <label>密码<input name="password" type="password" autocomplete="new-password" /></label>
+          <fieldset>
+            <legend>在哪里检查</legend>
+            <label class="check"><input name="here" type="checkbox" />这台电脑的浏览器<small>浏览器开着时检查。密码加密后只存在这台电脑上。</small></label>
+            <label class="check" id="cloud-choice"><input name="cloud" type="checkbox" />GitHub 云端<small id="cloud-hint"></small></label>
+          </fieldset>
+          <div class="actions">
+            <button class="primary" type="submit">保存</button>
+            <button id="account-cancel" type="button">取消</button>
+            <button id="account-demo" class="quiet" type="button">先看示例</button>
+          </div>
+        </form>
+      </section>
+      <section class="box">
+        <h2>浏览器怎么检查</h2>
+        <p>到时间时，扩展在后台打开一个标签页，登录投稿网站，读一遍稿件列表，然后关掉。不会切换你正在看的页面。</p>
+        <p>你自己开着投稿网站时，扩展不会去登录，免得打断你投稿。密码被网站拒绝时会马上停用这组账号，不会反复尝试。</p>
+      </section>
+    </main>
+
+    <main id="settings" hidden>
+      <form id="form" class="wide">
+        <section class="box">
+          <h2>检查和提醒</h2>
+          <label>浏览器检查间隔<select name="hours"></select><small>只在浏览器开着时进行。点“刷新”可以随时检查一次。</small></label>
+          <label class="check"><input name="notify" type="checkbox" />状态变化时发桌面通知</label>
+        </section>
+        <section class="box">
+          <h2>关机时也检查：连接 GitHub（可选）</h2>
+          <p>如果你在 GitHub 上部署了自己的监控仓库，电脑关着时由它检查，并给你发邮件。没有的话跳过这一段，浏览器检查不受影响。</p>
+          <details id="github">
+            <summary>填写 GitHub 设置</summary>
+            <ol class="steps">
+              <li>打开 <a href="https://github.com/settings/personal-access-tokens/new?name=journal-status-extension&amp;expires_in=365&amp;contents=read&amp;actions=read&amp;secrets=write&amp;actions_variables=write" target="_blank" rel="noreferrer">GitHub 的新建 Token 页面</a>（Fine-grained token），权限会自动填好。</li>
+              <li>Repository access 选 <b>Only select repositories</b>，勾选下面的数据仓库和监控仓库。</li>
+              <li>核对 Permissions：<b>Contents</b> 和 <b>Actions</b> 是 <b>Read-only</b>，<b>Secrets</b> 和 <b>Variables</b> 是 <b>Read and write</b>。</li>
+              <li>生成后把 Token 粘贴到这里，点“保存”。</li>
+            </ol>
+            <label>GitHub Token<input name="token" type="password" autocomplete="off" spellcheck="false" /></label>
+            <label>数据仓库<input name="stateRepo" autocomplete="off" spellcheck="false" placeholder="用户名/仓库名" /></label>
+            <label>监控仓库<input name="codeRepo" autocomplete="off" spellcheck="false" placeholder="用户名/仓库名" /><small>云端检查在这里运行。留空就看不到检查情况，也不能填云端账号。</small></label>
+            <label>读取间隔<select name="minutes"></select><small>多久去 GitHub 看一次结果。</small></label>
+            <p id="handover" class="muted"></p>
+            <div class="actions"><button id="disconnect" class="danger" type="button">断开 GitHub</button></div>
+          </details>
+        </section>
+        <div class="actions">
+          <button class="primary" type="submit">保存</button>
+          <button id="clear" class="danger" type="button">清除本机数据</button>
+        </div>
+        <p id="result" class="result" role="status"></p>
+      </form>
+      <section class="box">
+        <h2>数据去了哪里</h2>
+        <p>扩展没有自己的服务器。账号只发给你选的投稿网站；连接了 GitHub 时，还会加密存进你自己仓库的 Secrets。</p>
+        <p>密码加密后存在这台电脑的浏览器里，稿件记录和 Token 没有加密。点“清除本机数据”或卸载扩展会一并删除。</p>
+      </section>
+    </main>
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

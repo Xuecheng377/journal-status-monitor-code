@@ -1,0 +1,40 @@
+// Tells the cloud monitor what this browser has just checked, so that it can
+// skip a round that would only see the same (browser_check.py decides).
+//
+// The repository variable BROWSER_CHECK holds times and hashes, no manuscripts:
+//   {every: hours, marks: {hash(site|email): [seconds, hash(papers)]}}
+import { putVariable } from "./github.js";
+import { siteOf } from "./journals.js";
+import { load } from "./sync.js";
+
+export const NAME = "BROWSER_CHECK";
+
+export async function digest(text) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 16);
+}
+
+/** The ongoing papers of one site as one text, in an order that both sides use. */
+export const papersText = (own, site) =>
+  Object.values(own || {})
+    .filter((record) => !record.archived && record.url && siteOf(record.url) === site)
+    .map((record) => `${record.id.toLowerCase()}|${record.status}`)
+    .sort()
+    .join("\n");
+
+export async function handOver(storage, put = putVariable) {
+  const { settings, state, logins } = await load(storage);
+  if (!settings.token || !settings.codeRepo || !settings.hours || state.handover === "denied") return;
+  const marks = {};
+  for (const [site, login] of Object.entries(logins)) {
+    if (!login.checkedAt || login.problem) continue;
+    const key = await digest(`${site}|${login.email.toLowerCase()}`);
+    marks[key] = [Math.floor(login.checkedAt / 1000), await digest(papersText(state.own, site))];
+  }
+  if (!Object.keys(marks).length) return;
+  // Only a courtesy to the cloud: without it, both simply check.
+  const allowed = await put(settings, NAME, JSON.stringify({ every: settings.hours, marks })).catch(() => null);
+  if (allowed === null) return;
+  const { state: latest } = await load(storage);
+  await storage.set({ state: { ...latest, handover: allowed ? "on" : "denied" } });
+}
