@@ -188,9 +188,11 @@ jobs:
           SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
-          ARCHIVE_TERMINAL: ${{ secrets.ARCHIVE_TERMINAL }}
-          INCLUDE_ARCHIVED_IN_REPORT: ${{ secrets.INCLUDE_ARCHIVED_IN_REPORT }}
-          TERMINAL_STATUS_KEYWORDS: ${{ secrets.TERMINAL_STATUS_KEYWORDS }}
+          # Options are saved as variables by the browser extension. The secrets of
+          # the same name are from before that and only count without a variable.
+          ARCHIVE_TERMINAL: ${{ vars.ARCHIVE_TERMINAL || secrets.ARCHIVE_TERMINAL }}
+          INCLUDE_ARCHIVED_IN_REPORT: ${{ vars.INCLUDE_ARCHIVED_IN_REPORT || secrets.INCLUDE_ARCHIVED_IN_REPORT }}
+          TERMINAL_STATUS_KEYWORDS: ${{ vars.TERMINAL_STATUS_KEYWORDS || secrets.TERMINAL_STATUS_KEYWORDS }}
           DATA_FILE: state/data/manuscripts.json
           # Every uploaded artifact on a public repository is public: keep only a
           # hashed snapshot, and fail rather than mail "everything is new" when the
@@ -204,9 +206,9 @@ jobs:
           # A silent green run is worse than a red one: fetching nothing is a
           # failure, and an account error must fail the job.
           # A secret overrides the default; an empty secret keeps the code default.
-          FAIL_ON_EMPTY: ${{ secrets.FAIL_ON_EMPTY }}
-          NOTIFY_ON_FIRST_SEEN: ${{ secrets.NOTIFY_ON_FIRST_SEEN }}
-          ALERT_COOLDOWN_HOURS: ${{ secrets.ALERT_COOLDOWN_HOURS }}
+          FAIL_ON_EMPTY: ${{ vars.FAIL_ON_EMPTY || secrets.FAIL_ON_EMPTY }}
+          NOTIFY_ON_FIRST_SEEN: ${{ vars.NOTIFY_ON_FIRST_SEEN || secrets.NOTIFY_ON_FIRST_SEEN }}
+          ALERT_COOLDOWN_HOURS: ${{ vars.ALERT_COOLDOWN_HOURS || secrets.ALERT_COOLDOWN_HOURS }}
           # A failed first attempt is retried at the fallback minutes (:27, :37),
           # so the monitor holds the failure alert back until the last wake-up.
           # An empty secret keeps the default (on).

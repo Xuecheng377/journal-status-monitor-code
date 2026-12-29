@@ -1,9 +1,8 @@
 // The "投稿账号" tab: which journals to check, with which account, and from where.
 import { addressOf, JOURNALS, siteOf } from "./src/journals.js";
 import { agoText, journalOf } from "./src/model.js";
-import { el, send } from "./src/view.js";
+import { el, send, showProblem as explain } from "./src/view.js";
 
-const TOKENS = "https://github.com/settings/personal-access-tokens";
 const $ = (id) => document.getElementById(id);
 const form = $("account-form");
 const picked = new Set();
@@ -12,21 +11,15 @@ let connected = false;
 let fresh = false;
 let list = [];
 
-function note(tone, ...content) {
+function note(tone, text = "") {
   $("account-note").className = `result ${tone}`;
-  $("account-note").replaceChildren(...content);
-  // The form is long: its buttons may be a screen below this line.
-  if (tone === "bad") $("account-note").scrollIntoView({ block: "nearest" });
+  $("account-note").textContent = text;
 }
 
-function showProblem({ problem, permission }) {
-  if (!permission) return note("bad", problem);
-  return note(
-    "bad",
-    `${problem}。点进你的 Token，把 Secrets 改成 Read and write，再回来重试。`,
-    el("a", { href: TOKENS, target: "_blank", rel: "noreferrer" }, "去 GitHub 改权限"),
-    el("a", { href: "#accounts", onclick: (event) => (event.preventDefault(), openAccounts()) }, "重试"),
-  );
+function showProblem(answer) {
+  explain($("account-note"), answer, openAccounts);
+  // The form is long: its buttons may be a screen below this line.
+  $("account-note").scrollIntoView({ block: "nearest" });
 }
 
 // -------------------------------------------------------------- journal picker
@@ -124,7 +117,7 @@ function show(answer) {
   if (list.length) closeForm();
   else openForm();
   if (answer.trouble) showProblem({ problem: answer.trouble, permission: answer.permission });
-  else if (list.some((account) => account.missing.length)) note("bad", "云端有账号没填完整。补全或删除之前，云端检查会失败。");
+  else if (list.some((account) => account.missing.length)) showProblem({ problem: "云端有账号没填完整。补全或删除之前，云端检查会失败。" });
 }
 
 /** New check results for the accounts on screen; leaves an open form alone. */

@@ -3,9 +3,13 @@ const DEFAULT_REPO = "journal-status-monitor";
 const DEFAULT_WORKFLOW = "monitor.yml";
 const DEFAULT_REF = "main";
 
-// Schedule defaults. Every value can be overridden by the matching [vars] entry
-// written by local-config-ui, so the cron expressions and the trigger logic can
-// never drift apart again.
+// When to check is kept in the repository variable CHECK_SCHEDULE, written by the
+// browser extension (browser-extension/src/schedule.js):
+//   {"hours":[0,4,8,12,16,20],"reportDay":1,"reportHour":8}   Beijing time, 0 = Sunday
+// Without it, or while it cannot be read, the [vars] of wrangler.toml apply, and
+// without those the defaults below. The cron wakes the Worker every hour, so a new
+// schedule needs no deployment.
+const SCHEDULE_VARIABLE = "CHECK_SCHEDULE";
 const DEFAULT_REPORT_HOUR = 8; // Beijing hour for the weekly report
 const DEFAULT_REPORT_DAY = 1; // ISO weekday: 1 = Monday
 const DEFAULT_NORMAL_HOURS = "0,4,8,12,16,20"; // Beijing hours: one check every 4 hours
@@ -58,6 +62,39 @@ function scheduleConfig(env = {}) {
     tolerance: toInt(env.WINDOW_TOLERANCE_MINUTES, DEFAULT_WINDOW_TOLERANCE_MINUTES),
     lookbackMinutes: toInt(env.LOOKBACK_MINUTES, DEFAULT_LOOKBACK_MINUTES),
   };
+}
+
+/** The variable's text as [vars] entries, or {} when it makes no sense. */
+function scheduleVars(text) {
+  try {
+    const { hours, reportDay, reportHour } = JSON.parse(text);
+    const within = (value, last) => Number.isInteger(value) && value >= 0 && value <= last;
+    if (!Array.isArray(hours) || !hours.length || !hours.every((hour) => within(hour, 23))) return {};
+    if (!within(reportDay, 6) || !within(reportHour, 23)) return {};
+    return { NORMAL_HOURS: hours.join(","), WEEKLY_REPORT_DAY: String(reportDay), DAILY_REPORT_HOUR: String(reportHour) };
+  } catch {
+    return {};
+  }
+}
+
+/** `env` with the schedule from the repository. Never throws: an old schedule beats none. */
+async function withSchedule(env) {
+  const owner = env.GITHUB_OWNER || DEFAULT_OWNER;
+  const repo = env.GITHUB_REPO || DEFAULT_REPO;
+  try {
+    const response = await fetch(`https://api.github.com/repos/${owner}/${repo}/actions/variables/${SCHEDULE_VARIABLE}`, {
+      headers: githubHeaders(env.GITHUB_TOKEN),
+    });
+    // 404: never set. 403: the token lacks "Variables: read".
+    if (!response.ok) {
+      console.log(`No schedule from the repository (${response.status}); using wrangler.toml.`);
+      return env;
+    }
+    return { ...env, ...scheduleVars((await response.json()).value) };
+  } catch (error) {
+    console.log(`Schedule lookup failed (${error.message}); using wrangler.toml.`);
+    return env;
+  }
 }
 
 function resolveWindow(date = new Date(), env = {}) {
@@ -183,14 +220,14 @@ async function dispatchWorkflow(env, window) {
 export default {
   async scheduled(event, env, ctx) {
     const scheduledAt = event.scheduledTime ? new Date(event.scheduledTime) : new Date();
-    const window = resolveWindow(scheduledAt, env);
-    if (!window) {
-      console.log("Outside configured Beijing trigger windows; skipped.");
-      return;
-    }
-
     ctx.waitUntil(
-      dispatchWorkflow(env, window).then((result) => {
+      withSchedule(env).then(async (current) => {
+        const window = resolveWindow(scheduledAt, current);
+        if (!window) {
+          console.log("Outside configured Beijing trigger windows; skipped.");
+          return;
+        }
+        const result = await dispatchWorkflow(current, window);
         console.log(
           `${result} GitHub workflow_dispatch with mode=${window.mode}, window=${window.key}, ` +
             `${window.minutesLate} minute(s) into the window.`,
@@ -199,7 +236,8 @@ export default {
     );
   },
 
-  async fetch(request, env) {
+  async fetch(request, vars) {
+    const env = await withSchedule(vars);
     const config = scheduleConfig(env);
     const window = resolveWindow(new Date(), env);
     return Response.json({
@@ -220,4 +258,4 @@ export default {
 };
 
 // Exported for the node test suite; the Worker runtime only uses default.
-export { resolveWindow, scheduleConfig, beijingTime };
+export { resolveWindow, scheduleConfig, scheduleVars, beijingTime };

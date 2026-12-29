@@ -3,6 +3,7 @@
 // storage.local:
 //   settings  {token, stateRepo, codeRepo, minutes, hours, notify}
 //   logins    {site: {...}}, see logins.js
+//   schedule  when the cloud checks, as last seen; null for the standard one
 //   state     {cloud, etag, own, data, snapshot, unseen, runs, checkedAt, error, waiting, handover, demo}
 //
 // `cloud` is the monitor's file and `own` what this browser read itself; `data`
@@ -12,6 +13,7 @@ import { sampleData } from "./demo.js";
 import { fetchManuscripts, fetchRuns, REPO_NAME } from "./github.js";
 import { diffRecords, newsOf, papersOf, readRecords, snapshotOf } from "./model.js";
 import { combine } from "./records.js";
+import { STANDARD } from "./schedule.js";
 
 export const DEFAULTS = { token: "", stateRepo: "", codeRepo: "", minutes: 15, hours: 2, notify: true };
 export const INTERVALS = [5, 15, 30, 60];
@@ -19,8 +21,8 @@ export const INTERVALS = [5, 15, 30, 60];
 export const HOURS = [2, 4, 8, 24, 0];
 
 export async function load(storage) {
-  const { settings, state, logins } = await storage.get(["settings", "state", "logins"]);
-  return { settings: { ...DEFAULTS, ...settings }, state: state || {}, logins: logins || {} };
+  const { settings, state, logins, schedule } = await storage.get(["settings", "state", "logins", "schedule"]);
+  return { settings: { ...DEFAULTS, ...settings }, state: state || {}, logins: logins || {}, schedule: schedule || STANDARD };
 }
 
 /** Clean settings, or a message for the user. An empty token keeps the saved one. */

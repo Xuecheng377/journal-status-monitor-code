@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-PARTS = ["manifest.json", "background.js", "panel.html", "panel.js", "panel-accounts.js", "popup.html", "popup.js", "style.css", "_locales", "icons", "src"]
+PARTS = ["manifest.json", "background.js", "panel.html", "panel.js", "panel-accounts.js", "panel-cloud.js", "popup.html", "popup.js", "style.css", "_locales", "icons", "src"]
 
 
 def files():

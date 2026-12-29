@@ -1,6 +1,7 @@
 // Shared building blocks of the popup and the panel. Text from the portal only
 // ever goes in through textContent, never as HTML.
 import { STAGES, STEP_COUNT, ageText, agoText, browserHealth, dateText, healthOf, lastChange } from "./model.js";
+import { patience } from "./schedule.js";
 
 export function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -17,6 +18,17 @@ export function el(tag, props = {}, ...children) {
 // No answer means the background script is still the version from before an update.
 export const send = async (type, payload = {}) =>
   (await chrome.runtime.sendMessage({ type, ...payload })) ?? { problem: "扩展刚更新过，请到扩展管理页点一次“重新加载”" };
+
+/** Shows a refusal and, when the token lacks a permission, how to give it. */
+export function showProblem(node, { problem, permission }, retry) {
+  node.className = "result bad";
+  if (!permission) return node.replaceChildren(problem);
+  return node.replaceChildren(
+    `${problem}。点进你的 Token，把 ${permission} 改成 Read and write，再回来重试。`,
+    el("a", { href: "https://github.com/settings/personal-access-tokens", target: "_blank", rel: "noreferrer" }, "去 GitHub 改权限"),
+    ...(retry ? [el("a", { href: "#", onclick: (event) => (event.preventDefault(), retry()) }, "重试")] : []),
+  );
+}
 
 const NEWS = { new: "新稿件", again: "再次投稿", status: "有变化", earlier: "有变化" };
 
@@ -99,11 +111,11 @@ export function groupHead({ journal, records }) {
 export const isReady = ({ settings, state, logins }) => Boolean(settings.token || Object.keys(logins).length || state.data);
 
 /** Status line: are the two that check still alive? */
-export async function showHealth(node, { settings, state, logins }, now) {
+export async function showHealth(node, { settings, state, logins, schedule }, now) {
   const { visiting } = await chrome.storage.session.get("visiting");
   const lines = [
     browserHealth(logins, { busy: Boolean(visiting), waiting: state.waiting }, now),
-    settings.token && state.checkedAt ? healthOf(state.runs, now) : null,
+    settings.token && state.checkedAt ? healthOf(state.runs, now, patience(schedule)) : null,
     state.demo ? { state: "unknown", text: "这是示例数据" } : null,
   ].filter(Boolean);
   node.hidden = !lines.length;

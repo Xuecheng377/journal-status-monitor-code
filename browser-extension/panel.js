@@ -1,7 +1,8 @@
 import { openAccounts, updateAccounts } from "./panel-accounts.js";
+import { openCloud, updateCloud } from "./panel-cloud.js";
 import { FILTERS, countByFilter, dateText, filterRecords, groupByJournal, newsOf, papersOf, readRecords, toMarkdown } from "./src/model.js";
 import { HOURS, INTERVALS, load } from "./src/sync.js";
-import { earlierList, el, groupHead, isReady, paperHead, send, showHealth, timeline } from "./src/view.js";
+import { earlierList, el, groupHead, isReady, paperHead, send, showHealth, showProblem, timeline } from "./src/view.js";
 
 const $ = (id) => document.getElementById(id);
 const form = $("form");
@@ -10,6 +11,7 @@ const expanded = new Set();
 let filter = "active";
 let records = [];
 let focusKey = "";
+let demo = false;
 
 function facts(record) {
   const rows = [
@@ -35,7 +37,23 @@ function copyButton(record) {
   return button;
 }
 
+/** For a paper that has ended: the monitor stops looking at those. */
+function restoreButton(record, note) {
+  const button = el("button", { type: "button" }, "恢复跟踪");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    note.className = "result";
+    note.textContent = "正在恢复…";
+    const answer = await send("restore", { key: record.key });
+    button.disabled = false;
+    // On success the list is drawn anew, with the paper among the ongoing ones.
+    if (answer.problem) showProblem(note, answer);
+  });
+  return button;
+}
+
 function paper(record, now) {
+  const note = el("p", { class: "result", role: "status" });
   const node = el(
     "details",
     { class: `paper${newsOf(record, news) ? " unread" : ""}`, open: expanded.has(record.key), "data-key": record.key },
@@ -50,7 +68,9 @@ function paper(record, now) {
         { class: "actions" },
         record.url && el("a", { class: "button", href: record.url, target: "_blank", rel: "noreferrer" }, "打开投稿系统"),
         record.id && copyButton(record),
+        record.archived && !demo && restoreButton(record, note),
       ),
+      note,
       earlierList(record),
     ),
   );
@@ -101,6 +121,9 @@ async function render() {
   $("demo").hidden = !state.demo;
   $("handover").textContent = settings.token ? HANDOVER[state.handover] || "" : "";
   updateAccounts(logins);
+  $("tab-cloud").hidden = !hasCloud(settings);
+  updateCloud(stored);
+  demo = Boolean(state.demo);
   $("error").hidden = !state.error;
   $("error").textContent = state.error ? `${state.error}。下面是上次读到的内容。` : "";
   records = state.data ? papersOf(readRecords(state.data)) : [];
@@ -117,6 +140,8 @@ async function render() {
   const looking = !$("papers").hidden && document.visibilityState === "visible";
   if (looking && Object.keys(seen).length) await send("seen", { seen });
 }
+
+const hasCloud = ({ token, codeRepo }) => Boolean(token && codeRepo);
 
 const HANDOVER = {
   on: "浏览器刚查过、结果又和云端一样时，云端会跳过那一次。",
@@ -135,11 +160,14 @@ async function fillForm() {
 }
 
 async function route() {
-  const ready = isReady(await load(chrome.storage.local));
+  const stored = await load(chrome.storage.local);
+  const ready = isReady(stored);
+  // With the old address left standing, a click on that tab would do nothing later.
+  if (location.hash === "#cloud" && !hasCloud(stored.settings)) history.replaceState(null, "", "#settings");
   const hash = location.hash;
-  const named = ["settings", "accounts"].find((id) => hash === `#${id}`);
+  const named = ["settings", "accounts", "cloud"].find((id) => hash === `#${id}`);
   const view = named || (ready || hash.startsWith("#paper") ? "papers" : "accounts");
-  for (const id of ["papers", "accounts", "settings"]) {
+  for (const id of ["papers", "accounts", "cloud", "settings"]) {
     $(id).hidden = id !== view;
     if (id === view) $(`tab-${id}`).setAttribute("aria-current", "page");
     else $(`tab-${id}`).removeAttribute("aria-current");
@@ -152,6 +180,7 @@ async function route() {
   }
   if (view === "settings") await fillForm();
   if (view === "accounts") openAccounts();
+  if (view === "cloud") openCloud();
   await render();
 }
 

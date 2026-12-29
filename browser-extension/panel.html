@@ -13,6 +13,7 @@
       <nav>
         <a id="tab-papers" href="#papers">稿件</a>
         <a id="tab-accounts" href="#accounts">投稿账号</a>
+        <a id="tab-cloud" href="#cloud" hidden>云端监控</a>
         <a id="tab-settings" href="#settings">设置</a>
       </nav>
       <p id="health" class="health" role="status"></p>
@@ -69,6 +70,79 @@
       </section>
     </main>
 
+    <main id="cloud" hidden>
+      <section class="box">
+        <h2>检查情况</h2>
+        <dl id="cloud-facts" class="numbers"></dl>
+        <p id="cloud-missed" class="error" hidden></p>
+        <div class="actions"><button id="cloud-run" class="primary" type="button">立即检查一次</button></div>
+        <p id="cloud-note" class="result" role="status"></p>
+        <details>
+          <summary>最近的运行</summary>
+          <ul id="cloud-runs" class="runs"></ul>
+        </details>
+      </section>
+      <section class="box">
+        <h2>邮件</h2>
+        <form id="mail-form" autocomplete="off" hidden>
+          <label>发件邮箱<input name="sender" autocomplete="off" spellcheck="false" data-example="name@qq.com" /></label>
+          <label>授权码<input name="password" type="password" autocomplete="new-password" /><small>QQ、163、Gmail 等邮箱要在邮箱设置里开启 SMTP 并生成授权码，不是登录密码。</small></label>
+          <label>收件邮箱<input name="receivers" autocomplete="off" spellcheck="false" data-example="name@example.com" /><small>可以填多个，用逗号隔开。</small></label>
+          <details id="mail-server">
+            <summary>自己指定发信服务器</summary>
+            <label>SMTP 服务器<input name="server" autocomplete="off" spellcheck="false" data-example="留空时按发件邮箱自动判断" /></label>
+            <label>端口<input name="port" inputmode="numeric" autocomplete="off" data-example="465 或 587" /></label>
+            <div class="actions"><button id="mail-reset" type="button">改回自动判断</button></div>
+          </details>
+          <div class="actions">
+            <button class="primary" type="submit">保存</button>
+            <button id="mail-test" type="button">发测试邮件</button>
+          </div>
+        </form>
+        <p id="mail-note" class="result" role="status"></p>
+      </section>
+      <section class="box">
+        <h2>检查时间</h2>
+        <form id="schedule-form" class="wide" hidden>
+          <fieldset>
+            <legend>每天几点检查（北京时间）</legend>
+            <div class="actions">
+              <button type="button" class="quiet" data-every="2">每 2 小时</button>
+              <button type="button" class="quiet" data-every="4">每 4 小时</button>
+              <button type="button" class="quiet" data-every="6">每 6 小时</button>
+              <button type="button" class="quiet" data-every="12">每 12 小时</button>
+            </div>
+            <div id="hours" class="hours"></div>
+            <p id="hours-count" class="muted" role="status"></p>
+          </fieldset>
+          <fieldset>
+            <legend>周报（北京时间）</legend>
+            <div class="pair"><select name="reportDay" aria-label="周报在星期几"></select><select name="reportHour" aria-label="周报在几点"></select></div>
+          </fieldset>
+          <p class="muted">每次在整点过后 17 分左右开始。第一次改时间之前，要先更新一次 Cloudflare 定时器（<a id="cloud-guide" target="_blank" rel="noreferrer">怎么更新</a>），否则云端仍按原来的时间检查。</p>
+          <div class="actions"><button class="primary" type="submit">保存</button></div>
+        </form>
+        <p id="schedule-note" class="result" role="status"></p>
+      </section>
+      <section class="box">
+        <h2>高级选项</h2>
+        <details>
+          <summary>很少需要改的几项</summary>
+          <form id="options-form" autocomplete="off" hidden>
+            <p id="options-hidden" class="notice" hidden></p>
+            <label class="check"><input name="NOTIFY_ON_FIRST_SEEN" type="checkbox" />发现新稿件时发邮件</label>
+            <label class="check"><input name="ARCHIVE_TERMINAL" type="checkbox" />录用、拒稿等有了结果的稿件，自动归到“已结束”</label>
+            <label class="check"><input name="INCLUDE_ARCHIVED_IN_REPORT" type="checkbox" />周报里也列出已结束的稿件</label>
+            <label class="check"><input name="FAIL_ON_EMPTY" type="checkbox" />一篇稿件都没读到时算作失败<small>网站改版或登录出问题时，这样才会收到提醒。</small></label>
+            <label>两次失败提醒至少间隔几小时<input name="ALERT_COOLDOWN_HOURS" inputmode="numeric" autocomplete="off" /></label>
+            <label>哪些状态算“已结束”<input name="TERMINAL_STATUS_KEYWORDS" autocomplete="off" spellcheck="false" placeholder="留空用默认的一组" /><small>英文关键词，用逗号隔开，会取代默认的 accept、reject、withdrawn、published 等。只影响云端。</small></label>
+            <div class="actions"><button class="primary" type="submit">保存</button></div>
+          </form>
+          <p id="options-note" class="result" role="status"></p>
+        </details>
+      </section>
+    </main>
+
     <main id="settings" hidden>
       <form id="form" class="wide">
         <section class="box">
@@ -82,14 +156,14 @@
           <details id="github">
             <summary>填写 GitHub 设置</summary>
             <ol class="steps">
-              <li>打开 <a href="https://github.com/settings/personal-access-tokens/new?name=journal-status-extension&amp;expires_in=365&amp;contents=read&amp;actions=read&amp;secrets=write&amp;actions_variables=write" target="_blank" rel="noreferrer">GitHub 的新建 Token 页面</a>（Fine-grained token），权限会自动填好。</li>
+              <li>打开 <a href="https://github.com/settings/personal-access-tokens/new?name=journal-status-extension&amp;expires_in=365&amp;contents=write&amp;actions=write&amp;secrets=write&amp;actions_variables=write" target="_blank" rel="noreferrer">GitHub 的新建 Token 页面</a>（Fine-grained token），权限会自动填好。</li>
               <li>Repository access 选 <b>Only select repositories</b>，勾选下面的数据仓库和监控仓库。</li>
-              <li>核对 Permissions：<b>Contents</b> 和 <b>Actions</b> 是 <b>Read-only</b>，<b>Secrets</b> 和 <b>Variables</b> 是 <b>Read and write</b>。</li>
+              <li>核对 Permissions：<b>Actions</b>、<b>Contents</b>、<b>Secrets</b>、<b>Variables</b> 都是 <b>Read and write</b>。Contents 只在“恢复跟踪”时写入，不用这个功能可以改成 Read-only。</li>
               <li>生成后把 Token 粘贴到这里，点“保存”。</li>
             </ol>
             <label>GitHub Token<input name="token" type="password" autocomplete="off" spellcheck="false" /></label>
             <label>数据仓库<input name="stateRepo" autocomplete="off" spellcheck="false" placeholder="用户名/仓库名" /></label>
-            <label>监控仓库<input name="codeRepo" autocomplete="off" spellcheck="false" placeholder="用户名/仓库名" /><small>云端检查在这里运行。留空就看不到检查情况，也不能填云端账号。</small></label>
+            <label>监控仓库<input name="codeRepo" autocomplete="off" spellcheck="false" placeholder="用户名/仓库名" /><small>云端检查在这里运行。填好后，上面会多出“云端监控”一页，邮件和检查时间都在那里设置。</small></label>
             <label>读取间隔<select name="minutes"></select><small>多久去 GitHub 看一次结果。</small></label>
             <p id="handover" class="muted"></p>
             <div class="actions"><button id="disconnect" class="danger" type="button">断开 GitHub</button></div>
@@ -104,7 +178,7 @@
       <section class="box">
         <h2>数据去了哪里</h2>
         <p>扩展没有自己的服务器。账号只发给你选的投稿网站；连接了 GitHub 时，还会加密存进你自己仓库的 Secrets。</p>
-        <p>密码加密后存在这台电脑的浏览器里，稿件记录和 Token 没有加密。点“清除本机数据”或卸载扩展会一并删除。</p>
+        <p>密码加密后存在这台电脑的浏览器里，稿件记录、通知邮箱和 Token 没有加密。点“清除本机数据”或卸载扩展会一并删除。</p>
       </section>
     </main>
     <script type="module" src="panel.js"></script>

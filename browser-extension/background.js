@@ -1,3 +1,4 @@
+import { readSettings, resetServer, restore, saveMail, saveOptions, saveSchedule, startNow } from "./src/cloud.js";
 import { handOver } from "./src/handover.js";
 import { dueSites, readAll, record, removeAll, saveAll } from "./src/logins.js";
 import { newsOf, noticeOf, papersOf } from "./src/model.js";
@@ -121,6 +122,16 @@ const actions = {
     await showBadge();
     return answer;
   },
+  cloud: () => readSettings(store),
+  saveMail: async ({ input }) => (await saveMail(store, input), readSettings(store)),
+  resetServer: async () => (await resetServer(store), readSettings(store)),
+  saveSchedule: async ({ input }) => (await saveSchedule(store, input), readSettings(store)),
+  saveOptions: async ({ input }) => (await saveOptions(store, input), readSettings(store)),
+  run: ({ mode }) => startNow(store, mode),
+  restore: async ({ key }) => {
+    await restore(store, key, Date.now());
+    await showBadge();
+  },
   demo: async ({ on }) => {
     await showDemo(store, on, Date.now());
     await showBadge();
@@ -150,7 +161,7 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   else return false;
   answer.then(
     (result) => reply(result || {}),
-    (error) => reply({ problem: error.message, permission: Boolean(error.permission) }),
+    (error) => reply({ problem: error.message, permission: error.permission || "" }),
   );
   return true;
 });

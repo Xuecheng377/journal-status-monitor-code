@@ -1,7 +1,8 @@
 // The only place that talks to GitHub. It reads the state repository and the run
-// list, and writes the submission accounts (Secrets) and one variable that tells
-// the monitor what this browser has just checked.
+// list, and writes the monitor's settings: Secrets and repository variables. It
+// changes the state only to watch an ended paper again.
 
+import { RUNS } from "./schedule.js";
 import { seal } from "./seal.js";
 
 const API = "https://api.github.com";
@@ -52,33 +53,36 @@ export async function fetchManuscripts({ token, stateRepo }, etag) {
 export async function fetchRuns({ token, codeRepo }) {
   if (!codeRepo) return null;
   try {
-    const response = await request(`/repos/${codeRepo}/actions/workflows/${WORKFLOW}/runs?per_page=10`, token);
+    const response = await request(`/repos/${codeRepo}/actions/workflows/${WORKFLOW}/runs?per_page=${RUNS}`, token);
     if (!response.ok) return null;
     const { workflow_runs: runs } = await response.json();
     return runs.map((run) => ({
       at: Date.parse(run.created_at),
       conclusion: run.status === "completed" ? run.conclusion : null,
       title: String(run.display_title || ""),
+      url: String(run.html_url || ""),
     }));
   } catch {
     return null;
   }
 }
 
-/** GitHub Secrets of the monitor repository. Values can be written, never read back. */
-async function secrets({ token, codeRepo }, path, options) {
-  const response = await request(`/repos/${codeRepo}/actions/secrets${path}`, token, options);
+/** A request that needs `permission` for `repo`; errors carry its name when it is lacking. */
+async function call(repo, permission, path, token, options) {
+  const response = await request(`/repos/${repo}${path}`, token, options);
   if (response.ok) return response;
-  const error = new Error(
-    response.status === 403 || response.status === 404
-      ? `Token 没有 ${codeRepo} 的 Secrets 读写权限`
-      : explain(response, codeRepo),
-  );
-  error.permission = response.status === 403 || response.status === 404;
+  const denied = response.status === 403 || response.status === 404;
+  const error = new Error(denied ? `Token 没有 ${repo} 的 ${permission} 读写权限` : explain(response, repo));
+  error.permission = denied ? permission : "";
   error.missing = response.status === 404;
   error.refused = response.status < 500;
+  error.status = response.status;
   throw error;
 }
+
+/** GitHub Secrets of the monitor repository. Values can be written, never read back. */
+const secrets = ({ token, codeRepo }, path, options) => call(codeRepo, "Secrets", `/actions/secrets${path}`, token, options);
+const variables = ({ token, codeRepo }, path, options) => call(codeRepo, "Variables", `/actions/variables${path}`, token, options);
 
 export async function fetchSecretNames(settings) {
   const { secrets: list } = await (await secrets(settings, "?per_page=100")).json();
@@ -101,13 +105,57 @@ export async function deleteSecret(settings, name) {
   });
 }
 
-/** Sets a variable of the monitor repository. False when the token may not do that. */
-export async function putVariable({ token, codeRepo }, name, value) {
-  const path = `/repos/${codeRepo}/actions/variables`;
+/** {name: value} of all repository variables. */
+export async function fetchVariables(settings) {
+  const found = {};
+  for (let page = 1; ; page += 1) {
+    // GitHub never gives more than 30 at once.
+    const { variables: list, total_count: total } = await (await variables(settings, `?per_page=30&page=${page}`)).json();
+    for (const { name, value } of list) found[name] = value;
+    if (!list.length || page * 30 >= total) return found;
+  }
+}
+
+export async function setVariable(settings, name, value) {
   const body = JSON.stringify({ name, value });
-  let response = await request(`${path}/${name}`, token, { method: "PATCH", body });
-  if (response.status === 404) response = await request(path, token, { method: "POST", body });
-  if (response.status === 403 || response.status === 404) return false;
-  if (!response.ok) throw new Error(explain(response, codeRepo));
-  return true;
+  await variables(settings, `/${name}`, { method: "PATCH", body }).catch((error) => {
+    // Unknown, or not allowed: creating it tells the two apart.
+    if (!error.missing) throw error;
+    return variables(settings, "", { method: "POST", body });
+  });
+}
+
+export async function deleteVariable(settings, name) {
+  await variables(settings, `/${name}`, { method: "DELETE" }).catch((error) => {
+    if (!error.missing) throw error;
+  });
+}
+
+/** Starts the monitor by hand; `mode` is "normal" or "test". */
+export async function startRun({ token, codeRepo }, mode) {
+  const body = JSON.stringify({ ref: "main", inputs: { mode, window: "manual" } });
+  await call(codeRepo, "Actions", `/actions/workflows/${WORKFLOW}/dispatches`, token, { method: "POST", body }).catch((error) => {
+    if (error.status === 422) error.message = `${codeRepo} 的 main 分支上没有可以手动运行的监控流程`;
+    throw error;
+  });
+}
+
+const fromBase64 = (text) => new TextDecoder().decode(Uint8Array.from(atob(text.replace(/\s/g, "")), (char) => char.charCodeAt(0)));
+const toBase64 = (text) => btoa(Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(""));
+
+/** Commits `change(data)` to the manuscript file and returns the new data. */
+export async function changeManuscripts({ token, stateRepo }, message, change) {
+  const path = `/contents/${DATA_PATH}`;
+  for (let attempt = 1; ; attempt += 1) {
+    const file = await (await call(stateRepo, "Contents", path, token)).json();
+    const data = change(JSON.parse(fromBase64(file.content)));
+    const content = toBase64(`${JSON.stringify(data, null, 2)}\n`);
+    try {
+      await call(stateRepo, "Contents", path, token, { method: "PUT", body: JSON.stringify({ message, content, sha: file.sha }) });
+      return data;
+    } catch (error) {
+      // Somebody else saved in between: read again and repeat, once.
+      if (error.status !== 409 || attempt > 1) throw error;
+    }
+  }
 }

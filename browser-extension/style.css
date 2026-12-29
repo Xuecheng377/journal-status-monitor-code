@@ -210,6 +210,18 @@ label small { font-weight: 400; color: var(--muted); }
 label.check { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-weight: 400; }
 label.check small { flex-basis: 100%; padding-left: 21px; }
 .journals label.check { flex-wrap: nowrap; }
+.numbers { display: flex; flex-wrap: wrap; gap: 10px 36px; }
+.numbers dt { color: var(--muted); font-size: 12px; }
+.numbers dd { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.runs li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
+.runs time { font-variant-numeric: tabular-nums; }
+.hours { display: grid; grid-template-columns: repeat(12, 1fr); gap: 6px; }
+.hours label { position: relative; display: block; padding: 5px 0; border: 1px solid var(--line); border-radius: 6px; text-align: center; font-weight: 400; font-variant-numeric: tabular-nums; cursor: pointer; }
+.hours label:has(:checked) { background: #2563eb; border-color: #2563eb; color: #ffffff; }
+.hours label:has(:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
+.hours input { position: absolute; opacity: 0; pointer-events: none; }
+.pair { display: flex; gap: 8px; }
 .result:empty { display: none; }
 .result a { margin-left: 8px; }
 .result.good { color: var(--good); }
@@ -219,5 +231,6 @@ label.check small { flex-basis: 100%; padding-left: 21px; }
   .panel { padding: 14px; }
   .panel .health { margin-left: 0; }
   .filters { grid-template-columns: repeat(2, 1fr); }
+  .hours { grid-template-columns: repeat(6, 1fr); }
   .tools { flex-direction: column; align-items: stretch; }
 }

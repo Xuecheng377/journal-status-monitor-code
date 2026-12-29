@@ -2,7 +2,7 @@
 
 在 Edge 或 Chrome 的工具栏里看所有投稿的进度，状态一变就提醒。
 
-它自己就能检查：浏览器开着时，在后台登录投稿网站读一遍稿件列表。如果你在 GitHub 上部署了自己的监控仓库，还可以连接它，浏览器关着时由云端接着查。
+它自己就能检查：浏览器开着时，在后台登录投稿网站读一遍稿件列表。如果你在 GitHub 上部署了自己的监控仓库，还可以连接它，浏览器关着时由云端接着查。云端的账号、邮件和检查时间也都在扩展里设置。
 
 ## 安装
 
@@ -34,17 +34,19 @@
 
 需要先部署好[监控仓库](../README.md)。
 
-1. 打开 [GitHub 的新建 Token 页面](https://github.com/settings/personal-access-tokens/new?name=journal-status-extension&expires_in=365&contents=read&actions=read&secrets=write&actions_variables=write)（Fine-grained token），权限会自动填好。
+1. 打开 [GitHub 的新建 Token 页面](https://github.com/settings/personal-access-tokens/new?name=journal-status-extension&expires_in=365&contents=write&actions=write&secrets=write&actions_variables=write)（Fine-grained token），权限会自动填好。
 2. Repository access 选 **Only select repositories**，勾选数据仓库和监控仓库。
-3. 核对 Permissions：**Contents** 和 **Actions** 是 **Read-only**，**Secrets** 和 **Variables** 是 **Read and write**。
+3. 核对 Permissions：**Actions**、**Contents**、**Secrets**、**Variables** 都是 **Read and write**。
 4. 在设置页打开“填写 GitHub 设置”，填 Token 和两个仓库，点“保存”。
 
 | 权限 | 用途 | 不给会怎样 |
 | --- | --- | --- |
 | Contents 只读 | 读稿件列表 | 不能连接 |
-| Actions 只读 | 显示云端最近一次检查 | 看不到云端是否正常 |
-| Secrets 读写 | 填写云端用的投稿账号 | 只能去 GitHub 网页上填 |
-| Variables 读写 | 告诉云端“浏览器刚查过” | 云端照常再查一次，不影响结果 |
+| Contents 写入 | “恢复跟踪”一篇已结束的稿件 | 不能恢复云端的记录，其他不受影响 |
+| Actions 只读 | 显示云端最近的检查 | 看不到云端是否正常 |
+| Actions 写入 | “立即检查一次”和“发测试邮件” | 只能去 GitHub 网页上运行 |
+| Secrets 读写 | 填写云端用的投稿账号和邮件设置 | 只能去 GitHub 网页上填 |
+| Variables 读写 | 检查时间、高级选项，以及告诉云端“浏览器刚查过” | 不能在扩展里改这些；云端照常再查一次 |
 
 已有的 Token 不用重建：在 [Token 列表](https://github.com/settings/personal-access-tokens)里点进去改权限。请单独新建一个 Token，不要复用 `STATE_REPO_TOKEN` 或 Cloudflare 的 `GITHUB_TOKEN`，那两个权限更大。
 
@@ -56,6 +58,17 @@
 - 只要有变化，云端就照常检查，因为邮件由它发。周报和手动运行从不跳过。
 - 浏览器关掉后，摘要很快过期，云端恢复每次都查。
 
+### 云端监控页
+
+连接 GitHub 并填了监控仓库后，上面会多出“云端监控”一页。
+
+- **检查情况：** 上次成功、今天完成几次、下次时间和最近的运行。到时间没有成功的会提示。可以立即检查一次。
+- **邮件：** 发件邮箱、授权码和收件邮箱。常见邮箱的发信服务器自动判断，也可以自己指定。保存后可以发一封测试邮件。
+- **检查时间：** 每天几点检查、周报在星期几几点，都是北京时间。第一次使用前，要先[更新一次 Cloudflare 定时器](../cloudflare-scheduler/README.md)。
+- **高级选项：** 新稿件提醒、归档规则和失败提醒的间隔。
+
+GitHub 不允许读出 Secrets，所以在别处填过的邮件设置只显示“已保存”，留空就不变。授权码只发给 GitHub，不存在这台电脑上。
+
 ## 功能
 
 - 弹窗：进行中的稿件，按期刊分组，显示阶段、投稿天数和最近一次变化
@@ -64,8 +77,9 @@
 - 稿件面板：筛选、搜索、时间线、复制稿件号、打开投稿系统、导出 Markdown
 - 同一篇论文多次投稿合并成一篇，见下
 - 投稿账号：添加、修改、删除，可分别选择由浏览器还是云端检查
+- 恢复跟踪：已结束的稿件可以继续跟踪，直到状态再变
 - 检查情况：浏览器和云端各自上次什么时候检查、是否成功
-- 云端超过 12 小时没有成功检查会标红
+- 云端太久没有成功检查会标红：默认超过 12 小时，检查时间排得更稀时相应放宽
 
 第一次读取只当作起点，不会把已有稿件当成新消息提醒。
 
@@ -92,8 +106,8 @@
 
 - 所有数据都在这台电脑的浏览器里，扩展没有自己的服务器。
 - 投稿密码用 AES-GCM 加密保存，密钥由浏览器保管，不能导出。能登录这台电脑并使用同一个浏览器的人，仍然可以让扩展用它登录。
-- Token、邮箱、设置和稿件记录没有加密。
-- 扩展只访问 `manuscriptcentral.com` 和 `api.github.com`。密码只发给前者；勾选“GitHub 云端”时，加密后再发给后者。
+- Token、邮箱（包括通知邮件的发件和收件邮箱）、设置和稿件记录没有加密。
+- 扩展只访问 `manuscriptcentral.com` 和 `api.github.com`。投稿密码只发给前者；勾选“GitHub 云端”时，加密后再发给后者。通知邮箱的授权码加密后只发给后者。
 - 点设置页的“清除本机数据”或卸载扩展会全部删除。GitHub 上的内容不受影响。
 
 加密用的 `src/vendor/tweetnacl-1.0.3.min.js` 是 npm 包 `tweetnacl` 1.0.3 的原文件，公有领域授权。

@@ -3,7 +3,7 @@
 //
 // The repository variable BROWSER_CHECK holds times and hashes, no manuscripts:
 //   {every: hours, marks: {hash(site|email): [seconds, hash(papers)]}}
-import { putVariable } from "./github.js";
+import { setVariable } from "./github.js";
 import { siteOf } from "./journals.js";
 import { load } from "./sync.js";
 
@@ -22,7 +22,7 @@ export const papersText = (own, site) =>
     .sort()
     .join("\n");
 
-export async function handOver(storage, put = putVariable) {
+export async function handOver(storage, put = setVariable) {
   const { settings, state, logins } = await load(storage);
   if (!settings.token || !settings.codeRepo || !settings.hours || state.handover === "denied") return;
   const marks = {};
@@ -33,8 +33,8 @@ export async function handOver(storage, put = putVariable) {
   }
   if (!Object.keys(marks).length) return;
   // Only a courtesy to the cloud: without it, both simply check.
-  const allowed = await put(settings, NAME, JSON.stringify({ every: settings.hours, marks })).catch(() => null);
-  if (allowed === null) return;
+  const refusal = await put(settings, NAME, JSON.stringify({ every: settings.hours, marks })).then(() => null, (error) => error);
+  if (refusal && !refusal.permission) return;
   const { state: latest } = await load(storage);
-  await storage.set({ state: { ...latest, handover: allowed ? "on" : "denied" } });
+  await storage.set({ state: { ...latest, handover: refusal ? "denied" : "on" } });
 }

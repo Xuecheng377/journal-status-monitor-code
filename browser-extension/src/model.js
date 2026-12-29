@@ -220,11 +220,8 @@ export function dateText(time, withClock = false) {
   return withClock ? `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}` : day;
 }
 
-// The monitor runs every four hours; three missed rounds are no longer a hiccup.
-const LATE_AFTER = 12 * 60 * 60 * 1000;
-
-/** Is the cloud monitor itself alive? `runs` is GitHub's list, newest first. */
-export function healthOf(runs, now) {
+/** Is the cloud monitor itself alive? `runs` is GitHub's list, newest first; `patience` how long it may be silent. */
+export function healthOf(runs, now, patience = 12 * 60 * 60 * 1000) {
   if (!runs) return { state: "unknown", text: "看不到云端运行记录" };
   // A test run only sends a mail and checks nothing.
   const checks = runs.filter((run) => !/\(test\b/.test(run.title));
@@ -235,7 +232,7 @@ export function healthOf(runs, now) {
   if (done && done.conclusion !== "success") {
     return { state: "bad", text: `云端最近一次检查失败（${agoText(done.at, now)}）` };
   }
-  if (passed && now - passed.at > LATE_AFTER) {
+  if (passed && now - passed.at > patience) {
     return { state: "bad", text: `云端已经 ${agoText(passed.at, now).replace("前", "")}没有成功检查` };
   }
   if (!checks[0].conclusion) return { state: "busy", text: "云端正在检查" };

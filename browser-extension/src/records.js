@@ -26,16 +26,23 @@ export function absorb(own, manuscripts, now) {
       const history = old ? [...old.history] : [step(status, now, true)];
       if (old && old.status !== status) history.push(step(status, now));
       const submitted = submittedAt || old?.submitted_at;
+      const held = Boolean(old?.archive_suppressed) && old.suppress_until_status === status;
       next[key] = {
-        id, title, status, url, source: "IEEE", stage: stageOf(status), archived: isEnded(status), ...checked,
+        id, title, status, url, source: "IEEE", stage: stageOf(status), archived: isEnded(status) && !held, ...checked,
         first_seen: old?.first_seen || stamp(now),
         history: history.slice(-HISTORY_LIMIT),
         ...(submitted && { submitted_at: submitted }),
         ...(isUnknownStatus(status) && { stale: true }),
+        ...(held && { archive_suppressed: true, suppress_until_status: status, unarchived_at: old.unarchived_at }),
       };
     }
   }
   return next;
+}
+
+/** An ended record that is to be watched again, as in storage.py: it ends anew once its status changes. */
+export function resume({ archived: _archived, archived_at: _at, archive_reason: _reason, ...record }, at) {
+  return { ...record, archive_suppressed: true, suppress_until_status: record.status || "", unarchived_at: at, last_checked: at };
 }
 
 /** Both timelines in one: in order of time, each change once. */

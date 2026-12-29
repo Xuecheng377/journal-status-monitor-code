@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { resolveWindow, scheduleConfig } from "./worker.js";
+import worker, { resolveWindow, scheduleConfig, scheduleVars } from "./worker.js";
 
 // A Beijing wall-clock time expressed as a UTC instant.
 function beijing(year, month, day, hour, minute) {
@@ -98,4 +99,56 @@ test("invalid vars fall back to the documented defaults", () => {
   const config = scheduleConfig({ NORMAL_HOURS: "not,hours", WINDOW_MINUTE: "abc" });
   assert.equal(config.windowMinute, 17);
   assert.deepEqual(Array.from(config.normalHours).sort((a, b) => a - b), [0, 4, 8, 12, 16, 20]);
+});
+// ---------------------------------------------- the schedule in the repository
+const SAVED = '{"hours":[9,21],"reportDay":0,"reportHour":7}';
+
+/** Runs one wake-up against a pretended GitHub; returns what was dispatched. */
+async function wake(date, variable, env = {}) {
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url.includes("/actions/variables/CHECK_SCHEDULE")) return variable();
+    if (options.method === "POST") calls.push(JSON.parse(options.body).inputs);
+    return Response.json({ workflow_runs: [] });
+  };
+  let work;
+  try {
+    await worker.scheduled({ scheduledTime: date.getTime() }, { GITHUB_TOKEN: "t", ...env }, { waitUntil: (promise) => (work = promise) });
+    await work;
+  } finally {
+    globalThis.fetch = original;
+  }
+  return calls;
+}
+const found = () => Response.json({ name: "CHECK_SCHEDULE", value: SAVED });
+
+test("a schedule saved in the repository replaces the deployed one", async () => {
+  const old = { NORMAL_HOURS: "12", DAILY_REPORT_HOUR: "8", WEEKLY_REPORT_DAY: "1" };
+  assert.deepEqual(await wake(beijing(2026, 10, 21, 9, 17), found, old), [{ mode: "normal", window: "2026-10-21T09" }]);
+  assert.deepEqual(await wake(beijing(2026, 10, 21, 12, 17), found, old), []);
+  // 2026-10-25 is a Sunday; the report has an hour of its own.
+  assert.deepEqual(await wake(beijing(2026, 10, 25, 7, 17), found, old), [{ mode: "daily_report", window: "2026-10-25T07" }]);
+  assert.deepEqual(await wake(beijing(2026, 10, 26, 7, 17), found, old), []);
+});
+
+test("without a readable schedule the deployed one goes on", async () => {
+  const down = () => Promise.reject(new Error("offline"));
+  const answers = [404, 403, 500].map((status) => () => new Response("", { status }));
+  for (const variable of [...answers, down, () => Response.json({ value: "{}" }), () => Response.json({ value: "nonsense" })]) {
+    assert.equal((await wake(beijing(2026, 10, 21, 12, 17), variable)).length, 1);
+    assert.equal((await wake(beijing(2026, 10, 21, 9, 17), variable)).length, 0);
+  }
+});
+
+test("a schedule is taken whole or not at all", () => {
+  assert.deepEqual(scheduleVars(SAVED), { NORMAL_HOURS: "9,21", WEEKLY_REPORT_DAY: "0", DAILY_REPORT_HOUR: "7" });
+  for (const text of ["", "null", "[]", '{"hours":[]}', '{"hours":[24],"reportDay":1,"reportHour":8}', '{"hours":[8],"reportDay":7,"reportHour":8}', '{"hours":["8"],"reportDay":1,"reportHour":8}', '{"hours":[8]}']) {
+    assert.deepEqual(scheduleVars(text), {}, text);
+  }
+});
+
+test("the cron wakes the Worker in every hour", () => {
+  const toml = readFileSync(new URL("./wrangler.toml", import.meta.url), "utf8");
+  assert.match(toml, /crons = \[\s*"17,27,37 \* \* \* \*"\s*\]/);
 });

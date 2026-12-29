@@ -11,12 +11,14 @@
 | 投稿账号的邮箱或用户名、期刊网址 | 登录你选的投稿网站 | 本机浏览器 |
 | 投稿账号的密码 | 同上 | 本机浏览器，用 AES-GCM 加密 |
 | 稿件号、题目、状态、投稿日期 | 显示进度，发现变化时提醒 | 本机浏览器 |
-| GitHub Token 和仓库名（可选，由你填写） | 读取你自己的监控仓库 | 本机浏览器，没有加密 |
+| GitHub Token 和仓库名（可选，由你填写） | 读取和设置你自己的监控仓库 | 本机浏览器，没有加密 |
+| 通知邮件的发件邮箱、收件邮箱和发信服务器（可选） | 让你自己的监控仓库给你发邮件 | 本机浏览器，没有加密；你自己仓库的 Secrets |
+| 发件邮箱的授权码（可选） | 同上 | 只在你自己仓库的 Secrets，本机不保存 |
 
 ## 数据会发给谁
 
 - **投稿网站**（`manuscriptcentral.com`）：登录时发送账号和密码。
-- **GitHub**（`api.github.com`）：只有你主动连接 GitHub 后才会访问。扩展从你自己的仓库读取稿件列表。你勾选“GitHub 云端”时，账号加密后存进你自己仓库的 Secrets。浏览器检查后，还会写入检查时间和结果的摘要，其中不含账号、稿件号和题目。
+- **GitHub**（`api.github.com`）：只有你主动连接 GitHub 后才会访问。扩展从你自己的仓库读取稿件列表。你勾选“GitHub 云端”时，账号加密后存进你自己仓库的 Secrets；你填写通知邮件的设置时也一样。你在“云端监控”页改的检查时间和选项存成仓库变量，点“恢复跟踪”会修改你仓库里那篇稿件的记录。浏览器检查后，还会写入检查时间和结果的摘要，其中不含账号、稿件号和题目。
 
 除此以外，不发给任何人，也不出售或用于其他目的。
 
@@ -42,9 +44,9 @@
 
 This extension shows the status of your own manuscripts, using your own account. The developer runs no server and receives no data. There are no ads and no analytics.
 
-- **Stored only in your browser:** account name, journal address, password (encrypted with AES-GCM), manuscript numbers, titles, statuses and dates, and, if you enter them, a GitHub token and repository names.
+- **Stored only in your browser:** account name, journal address, password (encrypted with AES-GCM), manuscript numbers, titles, statuses and dates, and, if you enter them, a GitHub token, repository names, and the sender, recipients and server of your notification mails.
 - **Sent to the submission site** (`manuscriptcentral.com`): your account name and password, to sign in.
-- **Sent to GitHub** (`api.github.com`), only if you connect it: requests to your own repositories; your account, encrypted, if you choose to store it in your repository's Secrets; and the time and a digest of the last check.
+- **Sent to GitHub** (`api.github.com`), only if you connect it: requests to your own repositories; your account and your mail settings including the mail password, encrypted, if you choose to store them in your repository's Secrets; the check times and options you set; the record of a paper you resume; and the time and a digest of the last check.
 - Nothing is sold, shared or used for any other purpose.
 - **Delete everything** with “清除本机数据” on the settings page, or by removing the extension.
 

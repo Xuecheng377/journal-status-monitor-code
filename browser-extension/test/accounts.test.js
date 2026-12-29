@@ -36,7 +36,7 @@ function vault(names = [], fail = () => null) {
   };
 }
 const full = (id) => [`${id}_URL`, `${id}_EMAIL`, `${id}_PASSWORD`];
-const refused = () => Object.assign(new Error("没有权限"), { refused: true, permission: true });
+const refused = () => Object.assign(new Error("没有权限"), { refused: true, permission: "Secrets" });
 
 test("only addresses the monitor can sign in to are accepted", () => {
   assert.deepEqual(checkUrl(` ${TIE}?PARAMS=xik_secret#top `), { system: "IEEE", url: TIE });
@@ -116,7 +116,7 @@ test("what cannot be taken back is said plainly", async () => {
 test("a token without the permission is a plain refusal, not a half account", async () => {
   const error = await saveAccount(memory(), NEW, vault([], refused)).catch((reason) => reason);
   assert.equal(error.message, "没有权限");
-  assert.equal(error.permission, true);
+  assert.equal(error.permission, "Secrets");
 });
 
 test("deleting removes the whole account but never the last one", async () => {

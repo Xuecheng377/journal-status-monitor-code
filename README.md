@@ -37,7 +37,7 @@
 - 退稿后重投会换新的稿件 ID，仍按新稿件发邮件；题目相同时，邮件里用"同题稿件"注明以前的稿件 ID 和状态，扩展里合并成一篇
 - 每个状态都归到一个中文阶段（已投稿、编辑处理、审稿中、待决定、需修改、已录用、已拒稿等），邮件里和英文原文一起显示
 - 记录每篇稿件的状态时间线和投稿日期
-- Edge / Chrome 浏览器扩展：浏览器开着时自己检查，关着时由云端检查；带弹窗、未读角标、桌面通知、稿件面板、搜索和导出，见 [`browser-extension/README.md`](browser-extension/README.md)
+- Edge / Chrome 浏览器扩展：浏览器开着时自己检查，关着时由云端检查；带弹窗、未读角标、桌面通知、稿件面板、搜索和导出；账号、邮件、检查时间等配置也都在扩展里，见 [`browser-extension/README.md`](browser-extension/README.md)
 - 登录前强制校验 URL：必须 https 且域名在 `ALLOWED_URL_HOSTS` 白名单内，避免把真实密码输入到任意页面
 
 ## 工作流程
@@ -52,7 +52,7 @@
 
 ## 当前触发时间
 
-Cloudflare Worker 使用“主触发 + 兜底唤醒”的时间窗口：17 分主触发，27 分、37 分兜底。窗口容差 20 分钟，所以 17–37 分都算同一个窗口；如果 17 分已经触发成功，27 分、37 分只会检查并跳过。
+Cloudflare Worker 每小时的 17、27、37 分醒来，看这个小时要不要检查：17 分主触发，27 分、37 分兜底。同一个小时已经触发成功，后两次只检查并跳过。默认时间如下：
 
 | 北京时间 | 模式 | 说明 |
 | --- | --- | --- |
@@ -60,23 +60,21 @@ Cloudflare Worker 使用“主触发 + 兜底唤醒”的时间窗口：17 分�
 | 每周一 08:17 | `daily_report` | 周一这个窗口由周报接管，当天仍是 6 个窗口，不是 7 个 |
 | 对应的 27、37 分 | 同上 | 兜底唤醒；同一窗口已触发则跳过 |
 
-对应 UTC cron（北京时间减 8 小时），只有一条：
+在浏览器扩展的“云端监控”页改时间。扩展把它写进本仓库的变量 `CHECK_SCHEDULE`：
 
-```yaml
-- cron: '17,27,37 0,4,8,12,16,20 * * *'  # 北京 00/04/08/12/16/20 点，17 分主触发 + 27/37 兜底
+```json
+{"hours":[0,4,8,12,16,20],"reportDay":1,"reportHour":8}
 ```
 
-小时、星期和窗口分钟都写在 `cloudflare-scheduler/wrangler.toml` 的 `[vars]` 里（`DAILY_REPORT_HOUR`、`WEEKLY_REPORT_DAY`、`NORMAL_HOURS`、`WINDOW_MINUTE`、`NORMAL_MINUTE`、`WINDOW_TOLERANCE_MINUTES`），Worker 直接读这些变量。`WINDOW_MINUTE` 是周报的主触发分钟，`NORMAL_MINUTE` 是普通检查的，两个可以不同；没写 `NORMAL_MINUTE` 时沿用 `WINDOW_MINUTE`。修时间时只要用本地配置后台保存一次，cron 和触发逻辑会一起更新，不会再出现"改了点却静默不触发"。
+都是北京时间，`reportDay` 的 0 是周日。Worker 每次醒来都读这个变量，所以改时间不用重新部署。没有这个变量，或读不到时，用 `cloudflare-scheduler/wrangler.toml` 里 `[vars]` 的时间。读变量需要 Worker 的 Token 有 Variables 只读权限，见 [`cloudflare-scheduler/README.md`](cloudflare-scheduler/README.md)。
 
-Worker 还接受窗口内的迟到唤醒：主触发分钟起 `WINDOW_TOLERANCE_MINUTES`（默认 20）分钟内的触发都算同一窗口，这样 27、37 分两次兜底才真正有效；47 分及以后算下一个窗口。
-
-周报不需要单独的 cron：08 点本来就在普通检查窗口里，Worker 按 `DAILY_REPORT_HOUR`/`WEEKLY_REPORT_DAY` 把周一 08:17 判成 `daily_report`。如果把周报改到普通窗口之外，或改成普通检查没有的分钟，本地配置后台会自动补一条带星期名的 cron（如 `40 0 * * MON`）；北京时间 8 点以前的周报，UTC 还在前一天，补的是前一天的星期名——**不要写 `* * 1`，Cloudflare 的星期是 1=周日**。
+周报的钟点和某次普通检查相同时，那一次由周报接管；不同时，周报另算一次检查。
 
 GitHub Actions 的 `schedule` 可能延迟或丢触发，因此当前项目不再依赖 GitHub schedule。Cloudflare Worker 会调用 GitHub `workflow_dispatch`，GitHub Actions 页面中的事件来源会显示为 `workflow_dispatch`。
 
 ## GitHub Secrets
 
-进入仓库：
+下面这些都可以在浏览器扩展里填，不用手工添加：投稿账号在“投稿账号”页，邮件在“云端监控”页。想手工添加时，进入仓库：
 
 `Settings` -> `Secrets and variables` -> `Actions` -> `New repository secret`
 
@@ -150,9 +148,8 @@ GITHUB_TOKEN
 
 该 token 至少需要对本仓库具备：
 
-- `Actions: Read and write`
-
-如果要更新仓库文件，还需要 `Contents: Read and write`，但 Worker 触发 workflow 只需要 Actions 权限。
+- `Actions: Read and write`（触发检查）
+- `Variables: Read-only`（读检查时间；没有时用 `wrangler.toml` 里的时间）
 
 部署命令：
 
@@ -168,55 +165,22 @@ wrangler deploy
 journal-status-monitor-scheduler
 ```
 
-## 本地可视化配置后台
-
-项目提供一个只在本机运行的配置网页，位置：
-
-```text
-local-config-ui/
-```
-
-启动：
-
-```powershell
-cd local-config-ui
-.\start.ps1
-```
-
-然后打开：
-
-```text
-http://127.0.0.1:8976
-```
-
-这个网页可以填写投稿平台、邮件通知、检查时间和归档规则。保存时，投稿系统密码和邮箱授权码会写入 GitHub Secrets，不会写入仓库明文文件。GitHub token 和 Cloudflare token 只用于当前请求，默认不保存到本地文件。
-
-页面分为“已有旧配置”和“新增投稿账号”两块：
-
-- “已有旧配置”对应 `IEEE_EMAIL` / `ELSEVIER_EMAIL` 这一组最早的 Secret，留空会保持不变。
-- “新增投稿账号”会写入 `IEEE_2_*`、`IEEE_3_*` 或 `ELSEVIER_2_*`、`ELSEVIER_3_*` 这样的新槽位，不会替换已有账号。
-- “账号管理”可以查看已配置槽位、修改指定槽位，或删除某个槽位对应的 `EMAIL`、`PASSWORD`、`URL` 三个 Secret。
-
-页面会自动读取本地 `cloudflare-scheduler/wrangler.toml` 并预填当前检查时间。GitHub Secrets 不能读回明文，但填写 GitHub token 后可以检查哪些 Secret 已存在；已存在的密码或授权码输入框可以留空，保存时会保持旧 Secret 不变。
-
-"配置预览"里的密码和授权码一律显示为 `********`，服务端根本不会把它们回传浏览器。
-
-点击"部署 Worker"时使用 `npx --no-install wrangler deploy`，不会临时联网拉取未固定版本的 wrangler。首次使用前请在该目录执行一次：
-
-```powershell
-cd cloudflare-scheduler
-npm install --save-dev wrangler
-```
-
-页面只监听 `127.0.0.1:8976`，并校验 `Host` 请求头，防止 DNS rebinding 从其他网页访问本地后台。
-
-旧 Secret 的邮箱、网址、密码都不能从 GitHub 读回明文。通过本地后台保存或修改过的投稿账号，会把邮箱和网址作为非敏感元数据保存在本机 `local-config-ui/data/`，用于页面查看；密码不会保存到本地。
-
 ## 浏览器扩展
 
 位置：`browser-extension/`。在 `edge://extensions` 或 `chrome://extensions` 打开开发人员模式，加载这个文件夹即可，不需要编译。
 
-扩展可以单独使用：选期刊、填账号密码，浏览器开着时它在后台登录 ScholarOne 检查。连接 GitHub 后，它还读取私有状态仓，并能把账号加密后写入本仓库的 GitHub Secrets。
+扩展可以单独使用：选期刊、填账号密码，浏览器开着时它在后台登录 ScholarOne 检查。连接 GitHub 后，它还读取私有状态仓，并负责全部配置：
+
+| 页面 | 能做什么 | 存在哪里 |
+| --- | --- | --- |
+| 投稿账号 | 添加、修改、删除账号 | 本仓库的 Secrets |
+| 云端监控 → 检查情况 | 看今天完成几次、最近的运行，立即检查一次 | |
+| 云端监控 → 邮件 | 发件邮箱、授权码、收件邮箱、发信服务器，发测试邮件 | Secrets |
+| 云端监控 → 检查时间 | 每天几点检查、周报时间 | 变量 `CHECK_SCHEDULE` |
+| 云端监控 → 高级选项 | 归档、周报、失败提醒等六项 | 同名变量 |
+| 稿件 → 恢复跟踪 | 继续跟踪一篇已结束的稿件 | 状态仓的 `data/manuscripts.json` |
+
+以前的本地配置网页（`local-config-ui`，`127.0.0.1:8976`）已经删除。它把高级选项存成 Secrets，这些值仍然有效；在扩展里保存以后，以同名变量为准。
 
 两边互补：扩展查过以后，把时间和结果摘要写进仓库变量 `BROWSER_CHECK`。定时的 `normal` 运行开始时先看它（`browser_check.py`），所有账号都刚被浏览器查过、状态又和已保存的完全一样，就跳过登录；否则照常检查。周报和手动运行从不跳过。没有这个变量时，云端每次都查。
 
@@ -237,7 +201,7 @@ npm install --save-dev wrangler
 3. 点击 `Run workflow`。
 4. 选择 `test`、`normal` 或 `daily_report`。
 
-第一次配置完成后，建议先运行 `test`。
+第一次配置完成后，建议先运行 `test`。`normal` 和 `test` 也可以在扩展的“云端监控”页点按钮运行。
 
 ## 本地运行
 
@@ -279,18 +243,18 @@ python monitor.py --mode daily_report
 
 **归档不等于静默**：新稿件首次被记录时一律发邮件（含首见即终态的），之后再按终态规则归档；只有 `draft`、`incomplete`、`unsubmitted` 这类还没投出去的草稿不单独提醒。
 
-如果某篇稿件被误归档，可以撤销：
+如果某篇稿件被误归档，在扩展里打开它，点“恢复跟踪”。也可以用命令：
 
 ```bash
 python monitor.py --unarchive 26-TIE-0001
 python monitor.py --unarchive "part of the title"
 ```
 
-撤销后该稿件会重新参与监测，并记录 `unarchived_at` 时间。撤销过的记录会带上 `archive_suppressed: true`：后续即使状态里再次出现终态关键词，也不会被自动归档回去，否则撤销就没意义了。想重新开启自动归档，删掉该记录里的 `archive_suppressed` 字段即可。
+撤销后该稿件会重新参与监测，并记录 `unarchived_at` 时间。撤销过的记录会带上 `archive_suppressed: true`：只要状态不变，就不会又被自动归档。状态变了以后，恢复按正常规则判断。
 
 每周一状态报告发送成功后，会在 `data/manuscripts.meta.json` 记录当天已发送。当天后续兜底触发会跳过周报，避免重复发送。若当前没有活跃稿件，周报不会被标记为"已发送"，避免当天报告被静默吞掉。
 
-相关环境变量：
+相关环境变量如下。其中 `ARCHIVE_TERMINAL`、`INCLUDE_ARCHIVED_IN_REPORT`、`TERMINAL_STATUS_KEYWORDS`、`FAIL_ON_EMPTY`、`NOTIFY_ON_FIRST_SEEN`、`ALERT_COOLDOWN_HOURS` 可以在扩展里改，工作流先读同名变量，没有时读同名 Secret：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -329,7 +293,7 @@ python monitor.py --unarchive "part of the title"
 
 ## 时间
 
-`data/manuscripts.json` 里的时间一律是 UTC。邮件、本地配置后台和浏览器扩展显示时才换算：前两者固定用北京时间，扩展用电脑的本地时间。
+`data/manuscripts.json` 里的时间一律是 UTC。邮件和浏览器扩展显示时才换算：邮件固定用北京时间，扩展用电脑的本地时间。
 
 不要在工作流里设置 `TZ`，也不要手工改数据里的时间，否则新旧记录会混用两种时间。
 
@@ -356,7 +320,7 @@ python monitor.py --unarchive "part of the title"
 
 `REDACT_DEBUG_ARTIFACTS=true`（工作流已开）：公开仓的 Actions artifact 对所有人可见，所以上传的快照只包含哈希后的 ID/题目摘要和状态，不再上传带标题的截图与原始 HTML。排查"新稿有没有出现"仍可用——按哈希对比两次快照即可；需要完整页面时在本地用 `REDACT_DEBUG_ARTIFACTS=false` 跑一次。
 
-本地配置后台同样从状态仓读取稿件列表（`STATE_REPO` 环境变量可覆盖），"恢复监测"也会提交到状态仓。
+浏览器扩展也从状态仓读取稿件列表，“恢复跟踪”会提交到状态仓。
 
 如果状态数据曾经提交进公开仓库，**改走状态仓不会清掉历史里的旧版本、旧日志和 fork 里的副本**，需要单独清理。
 
@@ -404,7 +368,7 @@ GitHub Actions 的 `schedule` 不保证准点，可能延迟，也可能在高�
 
 ### 为什么某篇稿件始终不再提醒？
 
-先确认它是否被归档：`data/manuscripts.json` 里该记录的 `archived` 为 `true`。用 `python monitor.py --unarchive <稿件ID>` 可以恢复监测。
+先确认它是否被归档：`data/manuscripts.json` 里该记录的 `archived` 为 `true`。在扩展里点“恢复跟踪”，或用 `python monitor.py --unarchive <稿件ID>`，可以恢复监测。
 
 ### 日志里出现 `Just a moment...` 或 `title='Just a moment...'`
 
@@ -436,8 +400,7 @@ GitHub Actions 的 `schedule` 不保证准点，可能延迟，也可能在高�
 | `config.py` | 读取配置、终态判定、URL 白名单 |
 | `.github/workflows/monitor.yml` | GitHub Actions 工作流（含单元测试步骤） |
 | `cloudflare-scheduler/` | Cloudflare 外部定时器（`node --test` 覆盖窗口逻辑） |
-| `local-config-ui/` | 本机配置后台（`node --test` 覆盖配置生成） |
-| `browser-extension/` | Edge / Chrome 浏览器扩展（`npm test` 覆盖登录流程、稿件解析、数据处理和同步） |
+| `browser-extension/` | Edge / Chrome 浏览器扩展，也是配置界面（`npm test` 覆盖登录流程、稿件解析、数据处理、同步和配置） |
 | `tests/` | Python 单元测试，`python -m unittest discover -s tests -t .` |
 | `tools/check_login.py` | 手动排查登录问题的脚本，不属于自动测试 |
 | `.env.example` | 本地环境变量示例 |
@@ -447,7 +410,6 @@ GitHub Actions 的 `schedule` 不保证准点，可能延迟，也可能在高�
 
 ```bash
 python -m unittest discover -s tests -t .          # Python
-cd local-config-ui && node --test                  # 配置后台
 cd cloudflare-scheduler && node --test             # Worker 触发窗口
 cd browser-extension && npm test                   # 浏览器扩展
 ```

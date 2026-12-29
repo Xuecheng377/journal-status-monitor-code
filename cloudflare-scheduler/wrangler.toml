@@ -10,6 +10,7 @@ GITHUB_OWNER = "Xuecheng377"
 GITHUB_REPO = "journal-status-monitor"
 GITHUB_WORKFLOW = "monitor.yml"
 GITHUB_REF = "main"
+# Used until a schedule is saved in the browser extension (variable CHECK_SCHEDULE).
 DAILY_REPORT_HOUR = "8"
 WEEKLY_REPORT_DAY = "1"
 NORMAL_HOURS = "0,4,8,12,16,20"
@@ -18,9 +19,8 @@ NORMAL_MINUTE = "17"
 WINDOW_TOLERANCE_MINUTES = "20"
 
 [triggers]
-# One cron only. Cloudflare weekdays are 1 = Sunday .. 7 = Saturday, so a
-# "0 * * 1" weekly entry silently fires on Sunday; the Worker decides the
-# weekly-report window from DAILY_REPORT_HOUR/WEEKLY_REPORT_DAY instead.
+# Every hour, three times: the first minute of a window and its two fallbacks.
+# Which hours count is decided by the Worker, so changing them needs no deployment.
 crons = [
-  "17,27,37 0,4,8,12,16,20 * * *"
+  "17,27,37 * * * *"
 ]

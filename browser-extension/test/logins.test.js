@@ -111,12 +111,12 @@ test("a cloud account can be checked here as well", async () => {
 
 test("a cloud that refuses does not lose the local account, and removes nothing", async () => {
   const store = memory({ settings: GITHUB });
-  const denied = () => Object.assign(new Error("没有权限"), { permission: true });
-  await assert.rejects(saveAll(store, { ...ADD, cloud: true }, cloud([], denied())), (error) => error.permission && /本机已保存/.test(error.message));
+  const denied = () => Object.assign(new Error("没有权限"), { permission: "Secrets" });
+  await assert.rejects(saveAll(store, { ...ADD, cloud: true }, cloud([], denied())), (error) => error.permission === "Secrets" && /本机已保存/.test(error.message));
   await assert.rejects(removeAll(store, { site: SITE, slot: "IEEE" }, cloud([], denied())), /没有权限/);
   assert.ok(store.values.logins[SITE]);
   const answer = await readAll(store, { ...cloud(), readAccounts: async () => Promise.reject(denied()) });
-  assert.deepEqual([answer.accounts.length, answer.trouble, answer.permission], [1, "没有权限", true]);
+  assert.deepEqual([answer.accounts.length, answer.trouble, answer.permission], [1, "没有权限", "Secrets"]);
 });
 
 test("visits are due by the clock, after a failure sooner, after a refusal never", () => {
@@ -218,12 +218,18 @@ test("the cloud is told about good visits only, in the form it understands", asy
   const logins = { [SITE]: { url: TIE, email: "Me@Example.com", checkedAt: NOW }, "mc.manuscriptcentral.com/tfs-ieee": { url: TIE, email: "me@example.com", checkedAt: NOW, problem: "x" } };
   const store = memory({ settings: GITHUB, state: { own }, logins });
   const sent = [];
-  const put = (allowed) => async (_settings, name, value) => (sent.push([name, JSON.parse(value)]), allowed);
-  await handOver(store, put(true));
+  const put = (refusal) => async (_settings, name, value) => {
+    sent.push([name, JSON.parse(value)]);
+    if (refusal) throw refusal;
+  };
+  await handOver(store, put(new Error("连不上 GitHub")));
+  assert.equal(store.values.state.handover, undefined, "no network says nothing about the token");
+  sent.length = 0;
+  await handOver(store, put());
   assert.deepEqual(sent, [["BROWSER_CHECK", { every: 2, marks: { [await digest(`${SITE}|me@example.com`)]: [NOW / 1000, "074aa9757c46296d"] } }]]);
   assert.equal(store.values.state.handover, "on");
-  await handOver(store, put(false));
-  await handOver(store, put(true));
+  await handOver(store, put(Object.assign(new Error("没有权限"), { permission: "Variables" })));
+  await handOver(store, put());
   assert.deepEqual([sent.length, store.values.state.handover], [2, "denied"], "a token that may not is not asked again");
   await handOver(memory({ logins }), () => assert.fail("asked without GitHub"));
 });

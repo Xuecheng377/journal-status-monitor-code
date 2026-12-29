@@ -71,7 +71,7 @@ export async function readAll(storage, deps = DEPS) {
     try {
       ({ accounts } = await deps.readAccounts(storage));
     } catch (error) {
-      trouble = { trouble: error.message, permission: Boolean(error.permission) };
+      trouble = { trouble: error.message, permission: error.permission || "" };
     }
   }
   return { connected, fresh: !connected && !state.data, accounts: joinAccounts(logins, accounts), ...trouble };
