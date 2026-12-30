@@ -27,9 +27,9 @@ class SilenceTests(unittest.TestCase):
     def test_runs_started_by_hand_do_not_hide_it(self):
         self.assertIn("20 小时", silence([run(1, "manual"), run(20)], LIMIT, NOW))
 
-    def test_it_is_repeated_once_a_week(self):
+    def test_it_is_said_on_two_days_and_then_once_a_week(self):
         days = [day for day in range(1, 23) if silence([run(24 * day)], LIMIT, NOW)]
-        self.assertEqual(days, [1, 8, 15, 22])
+        self.assertEqual(days, [1, 2, 8, 15, 22])
 
     def test_without_a_timer_there_is_nothing_to_watch(self):
         self.assertEqual(silence([], LIMIT, NOW), "")

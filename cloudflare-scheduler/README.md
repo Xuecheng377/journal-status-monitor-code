@@ -51,7 +51,7 @@ wrangler deploy
 
 不要使用已经公开到聊天记录里的旧 token。
 
-Token 到期后 Worker 就不能再启动检查，而且它自己不会出声。监控仓库里的 `Timer Watchdog` 每天看一次，停了会给你发邮件。重新生成 Token 后，再运行一次 `wrangler secret put GITHUB_TOKEN`，不用重新部署。
+Token 到期后 Worker 就不能再启动检查，而且它自己不会出声。监控仓库里的 `Timer Watchdog` 每天看一次，停了会给你发邮件。重新生成 Token 后，原来的值立刻失效，要再运行一次 `wrangler secret put GITHUB_TOKEN`，不用重新部署。也可以在 Cloudflare 网页上改：Workers & Pages -> `journal-status-monitor-scheduler` -> Settings -> Variables and Secrets，编辑 `GITHUB_TOKEN`。
 
 ## 部署步骤
 
@@ -97,6 +97,6 @@ wrangler deploy
 - `skipped GitHub workflow_dispatch with mode=normal, window=...`：这个窗口已经查过
 - `Outside configured Beijing trigger windows; skipped.`：这个小时不用检查
 - `No schedule from the repository (403)`：Token 没有 Variables 读取权限，正在用 `wrangler.toml` 里的时间
-- `GitHub run lookup failed: 401`：Token 无效或已过期
+- `No schedule from the repository (401)` 或 `GitHub run lookup failed: 401`：Token 无效、已过期，或在 GitHub 上重新生成过。按上面的办法填入新值
 
 GitHub Actions 页面中，对应运行的 `event` 会显示为 `workflow_dispatch`。

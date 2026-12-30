@@ -22,6 +22,8 @@ API = "https://api.github.com"
 STANDARD_HOURS = [0, 4, 8, 12, 16, 20]
 # The run's title names its window; see run-name in monitor.yml.
 WINDOW = re.compile(r"window=\d{4}-\d{2}-\d{2}T\d{2}\b")
+# GitHub may leave out one of these daily runs, so the first mail has a second day.
+FIRST_DAYS = 2
 REPEAT_DAYS = 7
 
 
@@ -47,8 +49,7 @@ def silence(runs: list[dict], limit: timedelta, now: datetime) -> str:
         return ""
     last = max(started)
     late = now - last - limit
-    # On the first day, then once a week.
-    if late < timedelta() or late.days % REPEAT_DAYS:
+    if late < timedelta() or (late.days >= FIRST_DAYS and late.days % REPEAT_DAYS):
         return ""
     hours = int((now - last).total_seconds() // 3600)
     return (
