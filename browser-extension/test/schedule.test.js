@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import worker, { resolveWindow, scheduleVars } from "../../cloudflare-scheduler/worker.js";
-import { checkSchedule, nextWindow, parseSchedule, patience, readRun, RUNS, STANDARD, today, windowsOf } from "../src/schedule.js";
+import { checkSchedule, nextWindow, parseSchedule, patience, readRun, readRuns, RUNS, STANDARD, today, windowsOf } from "../src/schedule.js";
 
 const HOUR = 60 * 60 * 1000;
 // Tuesday 29 December 2026, 20:30 in Beijing.
@@ -53,6 +53,15 @@ test("today counts what was planned, done and overdue", () => {
   assert.deepEqual(today(STANDARD, null, NOW), { planned: 6, done: 0, missed: 0 }, "no list, no accusation");
   const full = Array.from({ length: RUNS }, () => run("2026-12-29T16"));
   assert.equal(today(STANDARD, full, NOW).missed, 0, "earlier runs are off the list");
+});
+
+test("a run that only started the next try was no success", () => {
+  const runs = [run("2026-12-29T16", null), run("2026-12-29T16"), run("2026-12-29T12"), run("2026-12-29T12"), run("2026-12-29T08"), run("manual"), run("manual")];
+  assert.deepEqual(readRuns(runs).map((one) => one.result), ["进行中", "没查成，已重试", "成功", "没查成，已重试", "成功", "成功", "成功"]);
+  assert.equal(today(STANDARD, runs, NOW).done, 2);
+  // The last try failed too.
+  assert.deepEqual(today(STANDARD, [run("2026-12-29T16", "failure"), run("2026-12-29T16")], NOW).done, 0);
+  assert.deepEqual(readRuns(null), []);
 });
 
 test("a run is described in words", () => {

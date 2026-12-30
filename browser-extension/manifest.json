@@ -3,7 +3,7 @@
   "default_locale": "zh_CN",
   "name": "__MSG_name__",
   "short_name": "期刊稿件状态",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "__MSG_description__",
   "minimum_chrome_version": "120",
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },

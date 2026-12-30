@@ -1,6 +1,6 @@
 // Shared building blocks of the popup and the panel. Text from the portal only
 // ever goes in through textContent, never as HTML.
-import { STAGES, STEP_COUNT, ageText, agoText, browserHealth, dateText, healthOf, lastChange } from "./model.js";
+import { STAGES, STEP_COUNT, ageText, agoText, browserHealth, dateText, healthOf, isGone, lastChange } from "./model.js";
 import { patience } from "./schedule.js";
 
 export function el(tag, props = {}, ...children) {
@@ -53,6 +53,7 @@ export function paperHead(record, { now, news, titleTag = "h3" }) {
     ageText(record, now),
     changed && `${agoText(changed, now)}有变化`,
     record.stale && "最近一次没读到新状态",
+    isGone(record, now) && "已经不在投稿系统的列表里，请登录核对",
   ].filter(Boolean);
   return el(
     "div",

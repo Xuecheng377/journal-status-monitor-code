@@ -65,6 +65,11 @@ test("the first read is a baseline, later reads report each change once", () => 
   const records = readRecords(FILE);
   assert.deepEqual(diffRecords(undefined, records), []);
   assert.deepEqual(diffRecords(snapshotOf(records), records), []);
+  // A paper gets its number: another key, but no new paper.
+  const [named] = records;
+  const waiting = { ...named, key: "IEEE:title:x", status: "Submitted" };
+  assert.deepEqual(diffRecords({ [waiting.key]: "Submitted" }, [named], [waiting]), [{ key: named.key, type: "status", from: "Submitted", to: named.status }]);
+  assert.deepEqual(diffRecords({ [waiting.key]: "Submitted" }, [named, waiting], [waiting]), [{ key: named.key, type: "new", to: named.status }]);
   assert.deepEqual(diffRecords({ "IEEE:id:26-tie-0001": "Under Review" }, records), [
     { key: "IEEE:id:26-tie-0001", type: "status", from: "Under Review", to: "Major Revision (18-Nov-2026)" },
     { key: "IEEE:id:ase-2025-0001", type: "new", to: "Accept (07-Oct-2025)" },

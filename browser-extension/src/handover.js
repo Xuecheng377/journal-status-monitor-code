@@ -14,10 +14,14 @@ export async function digest(text) {
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 16);
 }
 
-/** The ongoing papers of one site as one text, in an order that both sides use. */
+/**
+ * The ongoing papers of one site as one text, in an order that both sides use.
+ * Only what the last look really showed: a paper that is gone from the list, or
+ * whose status could not be read, is a reason for the cloud to look itself.
+ */
 export const papersText = (own, site) =>
   Object.values(own || {})
-    .filter((record) => !record.archived && record.url && siteOf(record.url) === site)
+    .filter((record) => !record.archived && !record.missing_since && !record.stale && record.url && siteOf(record.url) === site)
     .map((record) => `${record.id.toLowerCase()}|${record.status}`)
     .sort()
     .join("\n");

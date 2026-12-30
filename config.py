@@ -122,19 +122,13 @@ def int_env(name: str, default: int) -> int:
         raise ValueError(f"{name} must be an integer, got {value!r}") from exc
 
 
-def split_list(value: str | None) -> list[str]:
-    if not value:
-        return []
-    return [item.strip().lower() for item in value.replace(";", ",").split(",") if item.strip()]
-
-
 def split_recipients(value: str | None) -> list[str]:
-    if not value:
-        return []
-    return [item.strip() for item in value.replace(";", ",").split(",") if item.strip()]
+    # A Chinese keyboard types full-width separators.
+    return [item.strip() for item in re.split(r"[,;，；、\n]", value or "") if item.strip()]
 
 
-split_statuses = split_list
+def split_list(value: str | None) -> list[str]:
+    return [item.lower() for item in split_recipients(value)]
 
 
 def normalize_status(value: object) -> str:
@@ -253,7 +247,6 @@ class Config:
     # Fail instead of treating a missing baseline as "everything is new".
     REQUIRE_BASELINE = bool_env("REQUIRE_BASELINE", False)
     DEBUG_DIR = first_env("DEBUG_DIR", default="debug") or "debug"
-    WAIT_SECONDS = int_env("WAIT_SECONDS", 20)
     PAGE_LOAD_TIMEOUT = int_env("PAGE_LOAD_TIMEOUT", 60)
     # Bot-protection interstitials ("Just a moment...") usually clear by
     # themselves; waiting is cheaper than failing a whole window. 40s covers the
@@ -267,6 +260,14 @@ class Config:
     # without turning the monitor into a blind feeder that reports success on
     # nothing.
     ACCOUNT_RETRIES = int_env("ACCOUNT_RETRIES", 2)
+    # After this long no account is tried again. With ten accounts and a blocked
+    # site, every retry would run into the time limit of the job, which ends the
+    # run without a mail.
+    RETRY_BUDGET_MINUTES = int_env("RETRY_BUDGET_MINUTES", 12)
+    # A site locks an account after a few wrong passwords. An account refused twice
+    # in a row is left alone by scheduled runs for this long; a run started by hand
+    # tries it at once.
+    REFUSED_PAUSE_HOURS = int_env("REFUSED_PAUSE_HOURS", 24)
     # Keep the automation-flag suppression for site compatibility, but never fake
     # the browser user agent: a mismatched UA is what sites flag first.
     STEALTH_MODE = bool_env("STEALTH_MODE", True)
@@ -307,6 +308,10 @@ class Config:
     # An account that logged in but produced no rows is usually a broken parse,
     # not an account without submissions. Name an account here to allow it.
     ALLOW_EMPTY_ACCOUNTS = tuple(split_list(first_env("ALLOW_EMPTY_ACCOUNTS", default="")))
+
+    @classmethod
+    def may_be_empty(cls, account: PlatformAccount) -> bool:
+        return account.name.lower() in cls.ALLOW_EMPTY_ACCOUNTS
 
     ALLOWED_URL_HOSTS = tuple(
         split_list(
@@ -366,7 +371,7 @@ class Config:
 
     @staticmethod
     def default_smtp_port(host: str) -> int:
-        if host in {"smtp.qq.com", "smtp.163.com", "smtp.126.com", "smtp.gmail.com"}:
+        if host in {"smtp.qq.com", "smtp.163.com", "smtp.126.com", "smtp.yeah.net", "smtp.gmail.com"}:
             return 465
         return 587
 

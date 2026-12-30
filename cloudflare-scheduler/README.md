@@ -1,6 +1,6 @@
 # Cloudflare 外部定时器
 
-这个 Worker 用 Cloudflare Cron Triggers 调用 GitHub `workflow_dispatch`，用于替代或兜底 GitHub Actions 自带的 `schedule`。
+这个 Worker 用 Cloudflare Cron Triggers 调用 GitHub `workflow_dispatch`，代替不准点的 GitHub Actions `schedule`。
 
 ## 触发时间
 
@@ -14,7 +14,7 @@ Worker 每小时的 17、27、37 分醒来，换算成北京时间，只在要�
 
 窗口容差 20 分钟：17 分主触发，27、37 分兜底都在窗口内；47 分及以后算下一个窗口。
 
-Worker 会查询最近的 GitHub workflow_dispatch 运行记录，同一北京时间小时窗口最多触发一次。周一 08 点由周报接管，当天仍然是 6 个窗口。
+Worker 会查询最近的 GitHub workflow_dispatch 运行记录。同一窗口已经有一次在排队、在运行或已成功，就不再触发；失败、超时或被取消的会补一次。周一 08 点由周报接管，当天仍然是 6 个窗口。
 
 改时间在浏览器扩展的“云端监控”页，不用重新部署。扩展写仓库变量 `CHECK_SCHEDULE`，Worker 每次醒来都读一次；读不到或内容不对时，用 `wrangler.toml` 里 `[vars]` 的时间，并在日志里写明原因。
 
@@ -45,13 +45,17 @@ wrangler deploy
 
 建议新建一个专用 fine-grained GitHub token，只给这个仓库授权：
 
-- Repository access: `Xuecheng377/journal-status-monitor`
+- Repository access: 只选监控仓库
 - Permissions: `Actions: Read and write`、`Variables: Read-only`
 - 如果 GitHub 页面要求 Metadata 权限，保持默认只读即可
 
 不要使用已经公开到聊天记录里的旧 token。
 
+Token 到期后 Worker 就不能再启动检查，而且它自己不会出声。监控仓库里的 `Timer Watchdog` 每天看一次，停了会给你发邮件。重新生成 Token 后，再运行一次 `wrangler secret put GITHUB_TOKEN`，不用重新部署。
+
 ## 部署步骤
+
+如果监控仓库不是 `Xuecheng377/journal-status-monitor`，先把 `wrangler.toml` 里的 `GITHUB_OWNER` 和 `GITHUB_REPO` 改成你自己的。
 
 安装 Wrangler：
 
@@ -87,11 +91,12 @@ wrangler deploy
 
 ## 验证
 
-部署完成后，可以打开 Worker 的访问地址。它会返回当前北京时间、如果此刻是定时窗口会触发的模式，以及目标仓库信息。
+这个 Worker 没有访问地址（`workers_dev = false`），看日志就行。运行 `wrangler tail`，或在 Cloudflare Dashboard 打开它的日志，等到下一个 17、27 或 37 分：
 
-也可以在 Cloudflare Dashboard 的 Worker 日志里查看：
-
-- `triggered GitHub workflow_dispatch with mode=daily_report, window=...`
-- `skipped GitHub workflow_dispatch with mode=normal, window=...`
+- `triggered GitHub workflow_dispatch with mode=normal, window=...`：启动了一次检查
+- `skipped GitHub workflow_dispatch with mode=normal, window=...`：这个窗口已经查过
+- `Outside configured Beijing trigger windows; skipped.`：这个小时不用检查
+- `No schedule from the repository (403)`：Token 没有 Variables 读取权限，正在用 `wrangler.toml` 里的时间
+- `GitHub run lookup failed: 401`：Token 无效或已过期
 
 GitHub Actions 页面中，对应运行的 `event` 会显示为 `workflow_dispatch`。

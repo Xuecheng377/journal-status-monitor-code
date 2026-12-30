@@ -1,16 +1,17 @@
 """The failed attempt hands its window over instead of colouring the run red."""
 import os
 import unittest
-from datetime import datetime
+from datetime import datetime as real_datetime, timezone
 
+from clock import BEIJING
 from retry_window import plan_handoff
-from window_schedule import (
-    attempt_minutes_from_wrangler,
-    is_last_attempt,
-    is_scheduled_window,
-    next_attempt_minute,
-    should_defer_failure_alert,
-)
+from window_schedule import attempt_minutes_from_wrangler, is_scheduled_window, should_defer_failure_alert, wake_ups_ahead
+
+
+def datetime(*parts):
+    """Beijing time, like the hour in a window's name."""
+    return real_datetime(*parts, tzinfo=BEIJING)
+
 
 WRANGLER = """[triggers]
 crons = [
@@ -33,15 +34,27 @@ class WindowScheduleTests(unittest.TestCase):
         self.assertFalse(is_scheduled_window("manual-verify-3"))
         self.assertFalse(is_scheduled_window(""))
 
-    def test_next_wake_up(self):
-        self.assertEqual(next_attempt_minute([17, 27, 37], datetime(2026, 10, 30, 8, 20)), 27)
-        self.assertEqual(next_attempt_minute([17, 27, 37], datetime(2026, 10, 30, 8, 17)), 27)
-        self.assertIsNone(next_attempt_minute([17, 27, 37], datetime(2026, 10, 30, 8, 37)))
-        self.assertIsNone(next_attempt_minute([17, 27, 37], datetime(2026, 10, 30, 8, 41)))
+    def test_wake_ups_ahead(self):
+        for now, minutes in (
+            (datetime(2026, 10, 30, 8, 17, 30), [27, 37]),
+            (datetime(2026, 10, 30, 8, 20), [27, 37]),
+            (datetime(2026, 10, 30, 8, 27, 5), [37]),
+            (datetime(2026, 10, 30, 8, 37, 5), []),
+            (datetime(2026, 10, 30, 8, 59), []),
+            # The runner's clock says UTC.
+            (real_datetime(2026, 10, 30, 0, 20, tzinfo=timezone.utc), [27, 37]),
+        ):
+            with self.subTest(now=now):
+                self.assertEqual([moment.minute for moment in wake_ups_ahead("2026-10-30T08", [17, 27, 37], now)], minutes)
 
-    def test_last_attempt(self):
-        self.assertFalse(is_last_attempt([17, 27, 37], datetime(2026, 10, 30, 8, 27)))
-        self.assertTrue(is_last_attempt([17, 27, 37], datetime(2026, 10, 30, 8, 37)))
+    def test_a_run_that_ends_in_the_next_hour_has_no_wake_up_left(self):
+        # At 09:03 the minutes :17, :27 and :37 are ahead again, but they belong to
+        # another hour: the alert was held back for a retry that never came.
+        for now in (datetime(2026, 10, 30, 9, 3), datetime(2026, 10, 31, 8, 3)):
+            with self.subTest(now=now):
+                self.assertEqual(wake_ups_ahead("2026-10-30T08", [17, 27, 37], now), [])
+                self.assertFalse(should_defer_failure_alert("2026-10-30T08", [17, 27, 37], now)[0])
+                self.assertIsNone(plan_handoff("2026-10-30T08", [17, 27, 37], now))
 
 
 class HandoffPlanTests(unittest.TestCase):

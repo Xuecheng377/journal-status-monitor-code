@@ -29,11 +29,12 @@ jobs:
   monitor:
     runs-on: ubuntu-latest
     # A hung Chrome used to hold the queue for the platform default of 6 hours,
-    # pushing every later window behind it. The hand-off step can sleep until
-    # the next wake-up minute (ten minutes), so the budget covers a full window.
-    timeout-minutes: 30
+    # pushing every later window behind it. "Run monitor" has its own, shorter
+    # limit, because only a step that ends lets the ones after it decide; the
+    # hand-off can then sleep until the next wake-up minute (ten minutes).
+    timeout-minutes: 45
     permissions:
-      contents: write
+      contents: read
       # The failed attempt queues its own retry: a red run would mail the owner
       # even when the retry ten minutes later succeeds.
       actions: write
@@ -45,46 +46,12 @@ jobs:
           set -e
           branch="${GITHUB_REF_NAME:-main}"
           git init -q .
-          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git fetch --depth=1 origin "$branch"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -c credential.helper='!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' \
+            fetch --depth=1 origin "$branch"
           git checkout -q -B "$branch" FETCH_HEAD
-
-      # The manuscript state is personal data, so it lives in a private
-      # repository and this public repository never stores it again.
-      - name: Restore state baseline
-        shell: bash
         env:
-          STATE_REPO_TOKEN: ${{ secrets.STATE_REPO_TOKEN }}
-          STATE_REPO: ${{ vars.STATE_REPO }}
-        run: |
-          set -e
-          repo="${STATE_REPO:-Xuecheng377/data_storage}"
-          if [ -z "$STATE_REPO_TOKEN" ]; then
-            echo "STATE_REPO_TOKEN is not configured; refusing to run without a baseline." >&2
-            exit 1
-          fi
-          # A pasted secret often carries a trailing newline or space, and a raw
-          # token with any punctuation breaks URL parsing ("Port number was not a
-          # decimal number"). Trim it, check the shape, and keep the credential in
-          # a credential file instead of embedding it in the remote URL.
-          token="$(printf '%s' "$STATE_REPO_TOKEN" | tr -d '[:space:]')"
-          case "$token" in
-            github_pat_*|ghp_*|github_pat_) ;;
-            *)
-              echo "STATE_REPO_TOKEN does not look like a GitHub token (length ${#token}, prefix ${token:0:10})." >&2
-              case "$token" in
-                */*) echo "It looks like a repository name: put that in the STATE_REPO variable and the PAT in this secret." >&2 ;;
-                *) echo "Paste the value of a fine-grained PAT whose Contents permission covers ${repo}." >&2 ;;
-              esac
-              exit 1
-              ;;
-          esac
-          credentials="$RUNNER_TEMP/.git-credentials"
-          printf 'https://x-access-token:%s@github.com\n' "$token" > "$credentials"
-          chmod 600 "$credentials"
-          git config --global credential.helper "store --file $credentials"
-          git clone --quiet --depth=1 "https://github.com/${repo}.git" state
-          ls -l state/data
+          TOKEN: ${{ github.token }}
 
       - name: Check Python
         shell: bash
@@ -136,13 +103,43 @@ jobs:
           . .venv/bin/activate
           python -m unittest discover -s tests -t . -v
 
-      - name: Resolve run mode
-        id: mode
+      # The manuscript state is personal data, so it lives in a private
+      # repository and this one never stores it. Its token is only known to this
+      # step and to "Commit state changes": nothing that is installed or tested
+      # above can read it, and it is never written to the disk.
+      - name: Restore state baseline
         shell: bash
+        env:
+          STATE_REPO_TOKEN: ${{ secrets.STATE_REPO_TOKEN }}
+          STATE_REPO: ${{ vars.STATE_REPO || format('{0}/data_storage', github.repository_owner) }}
         run: |
-          echo "mode=${{ github.event.inputs.mode }}" >> "$GITHUB_OUTPUT"
-          echo "window=${{ github.event.inputs.window }}" >> "$GITHUB_OUTPUT"
-          echo "Trigger window: ${{ github.event.inputs.window }}"
+          set -e
+          if [ -z "$STATE_REPO_TOKEN" ]; then
+            echo "::error::没有设置 STATE_REPO_TOKEN，读不到以前的稿件状态。见 DEPLOYMENT_GUIDE.md。"
+            exit 1
+          fi
+          # A pasted secret often carries a trailing newline or space.
+          TOKEN="$(printf '%s' "$STATE_REPO_TOKEN" | tr -d '[:space:]')"
+          export TOKEN
+          case "$TOKEN" in
+            github_pat_*|ghp_*) ;;
+            */*) echo "::error::STATE_REPO_TOKEN 里填的像是仓库名。仓库名填到变量 STATE_REPO，这里要填 Token。"; exit 1 ;;
+            *) echo "::error::STATE_REPO_TOKEN 不像 GitHub Token（长度 ${#TOKEN}）。要填对 $STATE_REPO 有 Contents 读写权限的 Token。"; exit 1 ;;
+          esac
+          for attempt in 1 2 3; do
+            rm -rf state
+            if git -c credential.helper='!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' \
+              clone --quiet --depth=1 "https://github.com/$STATE_REPO.git" state; then break; fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::读不到状态仓 $STATE_REPO：Token 可能已过期、没有这个仓库的 Contents 权限，或仓库名不对。"
+              exit 1
+            fi
+            sleep 10
+          done
+          if [ ! -f state/data/manuscripts.json ]; then
+            echo "::error::状态仓 $STATE_REPO 里没有 data/manuscripts.json。第一次使用请新建这个文件，内容写 {}。"
+            exit 1
+          fi
 
       - name: Run monitor
         id: monitor
@@ -151,7 +148,11 @@ jobs:
         # immediately, which is exactly the noise this monitor is meant to
         # avoid. The hand-off step below decides the run's real outcome.
         continue-on-error: true
+        timeout-minutes: 25
         env:
+          RUN_MODE: ${{ inputs.mode }}
+          # The log shows every line when it happens, also when the run is stopped.
+          PYTHONUNBUFFERED: '1'
           IEEE_EMAIL: ${{ secrets.IEEE_EMAIL }}
           IEEE_PASSWORD: ${{ secrets.IEEE_PASSWORD }}
           IEEE_URL: ${{ secrets.IEEE_URL }}
@@ -193,6 +194,11 @@ jobs:
           ARCHIVE_TERMINAL: ${{ vars.ARCHIVE_TERMINAL || secrets.ARCHIVE_TERMINAL }}
           INCLUDE_ARCHIVED_IN_REPORT: ${{ vars.INCLUDE_ARCHIVED_IN_REPORT || secrets.INCLUDE_ARCHIVED_IN_REPORT }}
           TERMINAL_STATUS_KEYWORDS: ${{ vars.TERMINAL_STATUS_KEYWORDS || secrets.TERMINAL_STATUS_KEYWORDS }}
+          TERMINAL_STATUS_OVERRIDES: ${{ vars.TERMINAL_STATUS_OVERRIDES }}
+          TERMINAL_STATUS_VETOES: ${{ vars.TERMINAL_STATUS_VETOES }}
+          FIRST_SEEN_SILENT_STATUS_KEYWORDS: ${{ vars.FIRST_SEEN_SILENT_STATUS_KEYWORDS }}
+          ALLOW_EMPTY_ACCOUNTS: ${{ vars.ALLOW_EMPTY_ACCOUNTS || secrets.ALLOW_EMPTY_ACCOUNTS }}
+          ALLOWED_URL_HOSTS: ${{ vars.ALLOWED_URL_HOSTS }}
           DATA_FILE: state/data/manuscripts.json
           # Every uploaded artifact on a public repository is public: keep only a
           # hashed snapshot, and fail rather than mail "everything is new" when the
@@ -212,8 +218,8 @@ jobs:
           # A failed first attempt is retried at the fallback minutes (:27, :37),
           # so the monitor holds the failure alert back until the last wake-up.
           # An empty secret keeps the default (on).
-          ALERT_ON_LAST_ATTEMPT_ONLY: ${{ secrets.ALERT_ON_LAST_ATTEMPT_ONLY }}
-          RUN_WINDOW: ${{ github.event.inputs.window }}
+          ALERT_ON_LAST_ATTEMPT_ONLY: ${{ vars.ALERT_ON_LAST_ATTEMPT_ONLY || secrets.ALERT_ON_LAST_ATTEMPT_ONLY }}
+          RUN_WINDOW: ${{ inputs.window }}
           LOG_FULL_TITLES: 'false'
           # Left by the browser extension after its own check; see browser_check.py.
           BROWSER_CHECK: ${{ vars.BROWSER_CHECK }}
@@ -222,7 +228,7 @@ jobs:
           set -e
           . .venv/bin/activate
           xvfb-run --auto-servernum --server-args="-screen 0 1440x1200x24" \
-            python monitor.py --mode "${{ steps.mode.outputs.mode }}"
+            python monitor.py --mode "$RUN_MODE"
 
       - name: List debug files
         if: always()
@@ -238,7 +244,7 @@ jobs:
       # "my paper never showed up" can be answered from evidence, not guesswork.
       - name: Upload list snapshot
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: manuscript-list-${{ github.run_number }}
           path: debug/
@@ -250,10 +256,17 @@ jobs:
         # last_checked used to add ~6 empty commits per day.
         if: always() && steps.monitor.outputs.data_changed == 'true'
         shell: bash
+        env:
+          STATE_REPO_TOKEN: ${{ secrets.STATE_REPO_TOKEN }}
         run: |
           set -e
+          TOKEN="$(printf '%s' "$STATE_REPO_TOKEN" | tr -d '[:space:]')"
+          export TOKEN
           cd state
+          branch="$(git symbolic-ref --short HEAD)"
+          remote() { git -c credential.helper='!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' "$@"; }
           git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data
           if git diff --staged --quiet; then
             echo "No data changes."
@@ -261,12 +274,12 @@ jobs:
           fi
           git commit -q -m "Update manuscript data [skip ci]"
           for attempt in 1 2 3; do
-            if git push origin "HEAD:main"; then
+            if remote push origin "HEAD:$branch"; then
               echo "Pushed on attempt $attempt."
               exit 0
             fi
             echo "Push failed (attempt $attempt); rebasing on the latest remote state."
-            git pull --rebase --quiet origin main || { echo "Rebase failed; leaving the commit unpushed." >&2; exit 1; }
+            remote pull --rebase --quiet origin "$branch" || { echo "Rebase failed; leaving the commit unpushed." >&2; exit 1; }
           done
           echo "Could not push state changes after 3 attempts." >&2
           exit 1
@@ -278,20 +291,20 @@ jobs:
         # window's last wake-up (or if the retry cannot be queued) the step fails
         # and the run turns red, which is the only case worth an email.
         # Any outcome other than a clean success has to be accounted for here: this
-#        step is what decides whether the run may end green, so a skipped step
-#        (a typo, a cancelled monitor) must never silently look like success.
-        if: always() && steps.monitor.outcome != 'success'
+        # step is what decides whether the run may end green, so a skipped step
+        # (a typo in a condition) must never silently look like success. A run
+        # that somebody cancelled is not started again.
+        if: "!cancelled() && steps.monitor.outcome != 'success'"
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_MODE: ${{ steps.mode.outputs.mode }}
-          RUN_WINDOW: ${{ github.event.inputs.window }}
+          RUN_MODE: ${{ inputs.mode }}
+          RUN_WINDOW: ${{ inputs.window }}
           WINDOW_CRON_FILE: cloudflare-scheduler/wrangler.toml
         run: |
           set -e
-          . .venv/bin/activate
           status=0
-          python retry_window.py || status=$?
+          python3 -u retry_window.py || status=$?
           if [ "$status" = "0" ]; then
             {
               echo ""

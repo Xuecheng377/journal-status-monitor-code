@@ -9,7 +9,9 @@ truth and no copy drifts.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from clock import BEIJING
 
 WINDOW_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}$")
 
@@ -41,14 +43,16 @@ def is_scheduled_window(window: str) -> bool:
     return bool(WINDOW_PATTERN.fullmatch((window or "").strip()))
 
 
-def next_attempt_minute(attempt_minutes: list[int], now: datetime) -> int | None:
-    """Minute of the next wake-up still ahead in this hour, or None if none is."""
-    ahead = [minute for minute in attempt_minutes if minute > now.minute]
-    return min(ahead) if ahead else None
+def wake_ups_ahead(window: str, attempt_minutes: list[int], now: datetime) -> list[datetime]:
+    """Wake-ups of this window that are still to come; `now` needs a time zone.
 
-
-def is_last_attempt(attempt_minutes: list[int], now: datetime) -> bool:
-    return next_attempt_minute(attempt_minutes, now) is None
+    They belong to the hour in the window's name. A run that ends after that hour
+    has none left: the minutes of the next hour wake another window, or nobody.
+    """
+    if not is_scheduled_window(window):
+        return []
+    hour = datetime.strptime(window.strip(), "%Y-%m-%dT%H").replace(tzinfo=BEIJING)
+    return [moment for moment in (hour + timedelta(minutes=minute) for minute in sorted(set(attempt_minutes))) if moment > now]
 
 
 def should_defer_failure_alert(
@@ -60,16 +64,11 @@ def should_defer_failure_alert(
     """Hold a failure alert back while the window still has a fallback wake-up."""
     if not enabled:
         return False, ""
-    if not is_scheduled_window(window):
-        return False, ""  # manual or test dispatch: no retry is coming
-    if not attempt_minutes:
-        return False, ""  # unknown schedule: alert rather than stay silent
-    next_minute = next_attempt_minute(attempt_minutes, now)
-    if next_minute is None:
+    # Nothing ahead also covers a manual run, which nobody retries, and an unknown
+    # schedule: alert rather than stay silent.
+    ahead = "、".join(f":{moment.minute:02d}" for moment in wake_ups_ahead(window, attempt_minutes, now))
+    if not ahead:
         return False, ""
-    ahead = "、".join(
-        f":{minute:02d}" for minute in sorted(set(attempt_minutes)) if minute > now.minute
-    )
     return True, (
         f"窗口 {window} 还有兜底唤醒（{ahead}），现在才 :{now.minute:02d}；"
         "最后一次唤醒仍然失败时才发送告警邮件。"

@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from config import MAX_PLATFORM_SLOTS, platform_slot_names, read_platform_account
+from config import MAX_PLATFORM_SLOTS, Config, platform_slot_names, read_platform_account, split_list
 
 ENV = {
     "IEEE_EMAIL": "first@example.com",
@@ -38,6 +38,12 @@ class PlatformSlotTests(unittest.TestCase):
             account = read_platform_account("IEEE", "IEEE", 2)
         self.assertTrue(account.partially_configured)
         self.assertFalse(account.configured)
+
+    def test_an_account_may_be_empty_however_its_name_is_written(self):
+        account = read_platform_account("IEEE", "IEEE", 2)
+        for text, allowed in (("IEEE#2", True), ("elsevier，ieee#2", True), ("IEEE", False), ("", False)):
+            with self.subTest(text=text), patch.object(Config, "ALLOW_EMPTY_ACCOUNTS", tuple(split_list(text))):
+                self.assertEqual(Config.may_be_empty(account), allowed)
 
     def test_slot_names(self):
         self.assertEqual(platform_slot_names("IEEE", 1), ("IEEE_EMAIL", "IEEE_PASSWORD", "IEEE_URL"))

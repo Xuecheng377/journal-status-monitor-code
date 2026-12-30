@@ -23,7 +23,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from window_schedule import attempt_minutes_from_wrangler, is_scheduled_window, next_attempt_minute
+from clock import BEIJING
+from window_schedule import attempt_minutes_from_wrangler, wake_ups_ahead
 
 DEFAULT_CRON_FILE = "cloudflare-scheduler/wrangler.toml"
 WORKFLOW_FILE = "monitor.yml"
@@ -32,17 +33,10 @@ MAX_SLEEP_SECONDS = 20 * 60
 
 def plan_handoff(window: str, attempt_minutes: list[int], now: datetime):
     """Return ``(sleep_seconds, target_minute)`` or None when no wake-up is left."""
-    if not is_scheduled_window(window):
+    ahead = wake_ups_ahead(window, attempt_minutes, now)
+    if not ahead:
         return None
-    if not attempt_minutes:
-        return None
-    target = next_attempt_minute(attempt_minutes, now)
-    if target is None:
-        return None
-    seconds = (target - now.minute) * 60 - now.second
-    if seconds < 0:
-        seconds = 0
-    return seconds, target
+    return int((ahead[0] - now).total_seconds()), ahead[0].minute
 
 
 def _api(method: str, url: str, token: str, payload=None):
@@ -93,7 +87,7 @@ def main() -> int:
     except OSError:
         minutes = []
 
-    now = datetime.now()
+    now = datetime.now(BEIJING)
     plan = plan_handoff(window, minutes, now)
     if plan is None:
         print(

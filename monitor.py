@@ -13,18 +13,19 @@ from typing import Dict, List
 from urllib.parse import urlsplit
 
 from selenium import webdriver
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from browser_check import minutes_since_same_result
+from browser_check import minutes_since_same_result, site_of
+from clock import BEIJING, STAMP, shown, utc_now, utc_stamp
 from config import Config, PlatformAccount, is_unknown_status, normalize_status
 from notification import EmailNotifier
 from storage import ManuscriptStorage
 # Re-exported so callers and tests keep using one import path.
-from window_schedule import attempt_minutes_from_wrangler, should_defer_failure_alert
+from window_schedule import attempt_minutes_from_wrangler, is_scheduled_window, should_defer_failure_alert
 
 # Markers used to tell a publisher's bot-protection interstitial from a real
 # page. Both the title and the rendered body matter: a challenge that has not
@@ -96,6 +97,14 @@ MANUSCRIPT_NUMBER = re.compile(
 )
 
 
+# The page a table may still be missing from is given this long.
+TABLE_WAIT_SECONDS = 5
+
+
+class SignInRefused(RuntimeError):
+    """The site answered the sign-in with its sign-in page."""
+
+
 class JournalMonitor:
     def __init__(self) -> None:
         self.storage = ManuscriptStorage(Config.DATA_FILE)
@@ -116,8 +125,9 @@ class JournalMonitor:
             options.add_argument("--disable-blink-features=AutomationControlled")
         options.add_argument("--window-size=1440,1200")
         self.driver = webdriver.Chrome(options=options)
+        # No implicit wait: it adds its seconds to every look for something that is
+        # not there, which is most of what reading a page consists of.
         self.driver.set_page_load_timeout(Config.PAGE_LOAD_TIMEOUT)
-        self.driver.implicitly_wait(2)
         self._apply_stealth_flags()
         self._normalize_user_agent()
 
@@ -173,9 +183,8 @@ class JournalMonitor:
         if any(marker in title for marker in CHALLENGE_TITLE_MARKERS):
             return True
         try:
-            for selector in CHALLENGE_SELECTORS:
-                if self.driver.find_elements(By.CSS_SELECTOR, selector):
-                    return True
+            if self.driver.find_elements(By.CSS_SELECTOR, ", ".join(CHALLENGE_SELECTORS)):
+                return True
             body = (self.driver.find_element(By.TAG_NAME, "body").text or "").strip().lower()
         except Exception:
             return False
@@ -266,25 +275,33 @@ class JournalMonitor:
                 f"{account.name} URL rejected ({problem}). Refusing to type a password there."
             )
 
-    def _reset_session(self) -> None:
-        """Never let one account's cookies leak into the next account's session."""
-        if not self.driver:
+    def _mark_page(self) -> None:
+        """Leave a mark on the page the sign-in is sent from; see _assert_signed_in."""
+        self.driver.execute_script("document.documentElement.dataset.signIn = 'sent'")
+
+    def _assert_signed_in(self) -> None:
+        """Raise when the site's answer to the sign-in is another sign-in page.
+
+        A new page has no mark. With the mark still there the answer has not
+        arrived yet, which says nothing about the password.
+        """
+        if not any(field.is_displayed() for field in self.driver.find_elements(By.CSS_SELECTOR, "input[type='password']")):
             return
-        try:
-            self.driver.delete_all_cookies()
-        except Exception as exc:
-            print(f"Could not clear cookies: {exc}")
+        if not self.driver.execute_script("return document.documentElement.dataset.signIn || ''"):
+            raise SignInRefused("登录被拒绝：账号或密码不对，或者网站要求额外验证")
 
     def _close_driver(self) -> None:
-        if self.driver:
-            self.driver.quit()
-            self.driver = None
+        driver, self.driver = self.driver, None
+        if driver:
+            try:
+                driver.quit()
+            except Exception as exc:
+                print(f"Could not close the browser: {exc}")
 
-    @property
-    def wait(self) -> WebDriverWait:
-        if not self.driver:
-            raise RuntimeError("Browser driver is not initialized.")
-        return WebDriverWait(self.driver, Config.WAIT_SECONDS)
+    def _new_session(self) -> None:
+        """A new browser: no cookies of another account, and none that crashed."""
+        self._close_driver()
+        self._init_driver()
 
     def _save_debug_artifacts(self, prefix: str) -> None:
         if not Config.SAVE_DEBUG_ARTIFACTS or not self.driver:
@@ -355,16 +372,27 @@ class JournalMonitor:
         )
         return redacted
 
-    def _find_first(self, candidates: list[tuple[str, str]], timeout: int = 5):
+    def _find_first(self, candidates: list[tuple[str, str]], timeout: int = 20):
+        """The visible element of the first candidate that has one.
+
+        All candidates are looked at in every round. Waiting for one after the
+        other spent five seconds on each name this site does not use, which was
+        most of the time a run took.
+        """
         if not self.driver:
             raise RuntimeError("Browser driver is not initialized.")
-        last_error: Exception | None = None
-        for by, selector in candidates:
-            try:
-                return WebDriverWait(self.driver, timeout).until(EC.presence_of_element_located((by, selector)))
-            except Exception as exc:
-                last_error = exc
-        raise TimeoutException(f"No element matched candidates: {candidates}") from last_error
+        deadline = time.time() + timeout
+        while True:
+            for by, selector in candidates:
+                for element in self.driver.find_elements(by, selector):
+                    try:
+                        if element.is_displayed():
+                            return element
+                    except StaleElementReferenceException:
+                        continue  # the page was redrawn while it was looked at
+            if time.time() >= deadline:
+                raise TimeoutException(f"No element matched candidates: {candidates}")
+            time.sleep(0.5)
 
     def _click_first(self, candidates: list[tuple[str, str]], timeout: int = 5) -> bool:
         if not self.driver:
@@ -408,18 +436,21 @@ class JournalMonitor:
             password_input.clear()
             password_input.send_keys(account.password or "")
 
+            self._mark_page()
             clicked = self._click_first(
                 [
                     (By.XPATH, "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'log in')]"),
                     (By.XPATH, "//input[contains(translate(@value, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'log in')]"),
                     (By.CSS_SELECTOR, "button[type='submit']"),
                     (By.CSS_SELECTOR, "input[type='submit']"),
-                ]
+                ],
+                timeout=1,
             )
             if not clicked:
                 password_input.send_keys("\n")
 
             time.sleep(6)
+            self._assert_signed_in()
             self._click_first(
                 [
                     (By.LINK_TEXT, "Author"),
@@ -429,6 +460,8 @@ class JournalMonitor:
                 timeout=8,
             )
             time.sleep(4)
+        except SignInRefused:
+            raise
         except Exception as exc:
             self._log_page_diagnosis("IEEE login page")
             self._save_debug_artifacts("ieee_login_failed")
@@ -474,6 +507,7 @@ class JournalMonitor:
             password_input = self._find_first([(By.CSS_SELECTOR, "input[type='password']")], timeout=10)
             password_input.clear()
             password_input.send_keys(account.password or "")
+            self._mark_page()
             clicked = self._click_first(
                 [
                     (By.CSS_SELECTOR, "button[type='submit']"),
@@ -485,6 +519,9 @@ class JournalMonitor:
             if not clicked:
                 password_input.send_keys("\n")
             time.sleep(8)
+            self._assert_signed_in()
+        except SignInRefused:
+            raise
         except Exception as exc:
             self._log_page_diagnosis("Elsevier login page")
             self._save_debug_artifacts("elsevier_login_failed")
@@ -499,6 +536,9 @@ class JournalMonitor:
         if not self.driver:
             return []
 
+        deadline = time.time() + TABLE_WAIT_SECONDS
+        while not self.driver.find_elements(By.TAG_NAME, "table") and time.time() < deadline:
+            time.sleep(0.5)
         if not self.driver.find_elements(By.TAG_NAME, "table"):
             # "zero rows" and "the page changed" used to look identical. Only a
             # page that explicitly says there is nothing counts as empty.
@@ -549,7 +589,7 @@ class JournalMonitor:
             if not self._looks_like_manuscript_row(cells, manuscript_id, title, status):
                 continue
             if not manuscript_id:
-                dropped.append(row_text[:120])
+                dropped.append(row_text[:120] if Config.LOG_FULL_TITLES else ManuscriptStorage.describe("", title))
 
             identity_title = self._manuscript_identity_title(title)
             base_id = self._manuscript_base_id(manuscript_id)
@@ -596,11 +636,9 @@ class JournalMonitor:
         self._snapshot_rows = manuscripts
         self._save_debug_artifacts(f"{slug or source.lower()}_list")
         if dropped:
-            # A row that survives the "looks like a manuscript" filter but yields
-            # no id is exactly how a fresh submission slips by unnoticed, so say
-            # which rows were skipped instead of failing silently.
+            # Kept under its title until the portal shows a number.
             print(
-                f"{source}: {len(rows)} table row(s) seen, {dropped} could not be turned into a manuscript: "
+                f"{source}: {len(rows)} table row(s) seen, {len(dropped)} without a manuscript number: "
                 + "; ".join(dropped[:5])
             )
         if not manuscripts:
@@ -1145,19 +1183,40 @@ class JournalMonitor:
         accounts = Config.configured_platforms()
         print("Configuration:", Config.summary(accounts))
         account_rows: dict[str, int] = {}
+        # Addresses whose list was read, and those where it was not: storage.plan().
+        self._read: list[str] = []
+        self._unread: dict[str, str] = {}
+        self._refused_now: list[str] = []
+        started = time.time()
+        fresh = True
+        visited: set[str] = set()
 
-        self._init_driver()
         try:
             for account in accounts:
                 fetched: list[dict] = []
                 last_error = ""
+                paused = self._pause_note(account)
+                if paused:
+                    print(f"{account.name}: left alone, the site refused the password earlier.")
+                    problems.append(f"{account.name} {paused}")
+                    account_rows[account.name] = -1
+                    self._unread[account.name] = account.url
+                    continue
+                # Signed in as somebody else, the site would not ask for a password.
+                fresh = fresh or site_of(account.url) in visited
+                visited.add(site_of(account.url))
                 for attempt in range(Config.ACCOUNT_RETRIES + 1):
                     if attempt:
-                        # A fresh session often gets past a transient challenge.
+                        if time.time() - started > Config.RETRY_BUDGET_MINUTES * 60:
+                            print(f"{account.name}: no time left for another try.")
+                            break
                         print(f"{account.name}: retry {attempt}/{Config.ACCOUNT_RETRIES} after a short pause.")
-                        self._reset_session()
                         time.sleep(8)
                     try:
+                        if fresh:
+                            # A fresh session often gets past a transient challenge.
+                            self._new_session()
+                            fresh = False
                         if account.name.startswith("IEEE"):
                             fetched = self.fetch_ieee_manuscripts(account)
                         elif account.name.startswith("Elsevier"):
@@ -1166,24 +1225,37 @@ class JournalMonitor:
                             break
                         last_error = ""
                         break
+                    except SignInRefused as exc:
+                        # Trying again would only bring the account closer to a lock.
+                        last_error = str(exc)
+                        self._refused_now.append(account.name)
+                        fresh = True
+                        print(f"{account.name}: {exc}")
+                        self._save_debug_artifacts(f"{account.name}_refused")
+                        break
                     except Exception as exc:
                         last_error = str(exc)
+                        fresh = True
                         print(f"{account.name} fetch failed (attempt {attempt + 1}): {exc}")
                         if self.driver:
                             self._log_page_diagnosis(f"{account.name} page")
                 if last_error:
                     problems.append(f"{account.name} fetch failed: {last_error}")
                     account_rows[account.name] = -1
+                    self._unread[account.name] = account.url
                     continue
                 account_rows[account.name] = len(fetched)
-                if not fetched and account.name not in Config.ALLOW_EMPTY_ACCOUNTS:
+                if fetched or Config.may_be_empty(account):
+                    self._read.append(account.url)
+                else:
+                    self._unread[account.name] = account.url
                     # Logging in and then seeing zero rows is usually a broken
                     # parse, and a silently missed manuscript is the exact fault
                     # this monitor exists to prevent. Say so out loud.
                     problems.append(
                         f"{account.name} parsed 0 manuscripts；页面有表格但没有识别到稿件，"
                         "可能有新稿被漏掉。确认该账号确实没有在投稿件时，把账号名加入 "
-                        "ALLOW_EMPTY_ACCOUNTS（GitHub Secret）即可。"
+                        "ALLOW_EMPTY_ACCOUNTS（GitHub 仓库变量）即可。"
                     )
                     print(f"{account.name}: parsed 0 manuscripts - treated as a parse problem.")
                 manuscripts.extend(fetched)
@@ -1191,6 +1263,49 @@ class JournalMonitor:
             self._close_driver()
         self._account_rows = account_rows
         return manuscripts, problems
+
+    # ------------------------------------------------- accounts a site refused
+    def _pause_note(self, account: PlatformAccount) -> str:
+        """Why a scheduled run must not sign in with this account now, or ""."""
+        if not is_scheduled_window(os.getenv("RUN_WINDOW", "")):
+            return ""
+        refused = (self.storage.load_meta().get("refused") or {}).get(account.name) or {}
+        moment = self._stored_time(refused.get("at"))
+        # Once may be a hiccup of the site.
+        if not moment or refused.get("times", 0) < 2 or utc_now() - moment >= timedelta(hours=Config.REFUSED_PAUSE_HOURS):
+            return ""
+        return (
+            f"的账号或密码连续 {refused['times']} 次被网站拒绝，最近一次在 {shown(refused['at'])}。为免账号被锁，"
+            f"{Config.REFUSED_PAUSE_HOURS} 小时内不再自动登录。改好密码后手动运行一次就会重新尝试。"
+        )
+
+    def _remember_refusals(self) -> None:
+        """Save which accounts were refused; one that works again is forgotten."""
+        rows = getattr(self, "_account_rows", {})
+        meta = self.storage.load_meta()
+        before = meta.get("refused") or {}
+        after = {name: refused for name, refused in before.items() if rows.get(name, -1) < 0}
+        for name in getattr(self, "_refused_now", []):
+            after[name] = {"at": utc_stamp(), "times": before.get(name, {}).get("times", 0) + 1}
+        if after != before:
+            meta["refused"] = after
+            self._save_meta(meta)
+
+    @staticmethod
+    def _stored_time(value: object) -> datetime | None:
+        try:
+            return datetime.strptime(str(value), STAMP)
+        except ValueError:
+            return None
+
+    def _save_meta(self, meta: Dict) -> None:
+        """Save the meta file and have it committed, however this run ends."""
+        self.storage.save_meta(meta)
+        self._keep_meta()
+
+    def _keep_meta(self) -> None:
+        self._meta_changed = True
+        self._emit_output("data_changed", "true")
 
     def _emit_output(self, name: str, value: str) -> None:
         path = os.getenv("GITHUB_OUTPUT")
@@ -1204,13 +1319,16 @@ class JournalMonitor:
 
     def _apply(self, result) -> None:
         self.storage.apply(result)
-        # A failure alert rewrites the meta file (the cooldown timestamp), and a
-        # partial run can still carry a real change from the account that did
-        # load. Both must be committed: emitting "false" afterwards used to skip
-        # the commit step entirely, so the throttle reset every window and the
-        # same change was mailed again on the next successful run.
-        changed = bool(getattr(result, "meaningful", False)) or bool(getattr(self, "_alert_sent", False))
+        # The meta file must be committed too, whether or not a paper changed. It
+        # holds the alert cooldown, the refused accounts and the date of the last
+        # weekly report; without a commit the next run knows nothing of them and
+        # sends the same mail again.
+        changed = bool(getattr(result, "meaningful", False)) or bool(getattr(self, "_meta_changed", False))
         self._emit_output("data_changed", "true" if changed else "false")
+
+    def _mark_report_sent(self) -> None:
+        self.storage.mark_daily_report_sent()
+        self._keep_meta()
 
     def _attempt_minutes(self) -> List[int]:
         """Minute list of the Worker cron, read from the checked-out config."""
@@ -1227,7 +1345,7 @@ class JournalMonitor:
         defer, reason = should_defer_failure_alert(
             os.getenv("RUN_WINDOW", ""),
             self._attempt_minutes(),
-            datetime.now(),
+            datetime.now(BEIJING),
             enabled=Config.ALERT_ON_LAST_ATTEMPT_ONLY,
         )
         if defer:
@@ -1236,23 +1354,18 @@ class JournalMonitor:
             return
         cooldown = Config.ALERT_COOLDOWN_HOURS
         meta = self.storage.load_meta()
+        failing = sorted(getattr(self, "_unread", {}))
         last = meta.get("last_failure_alert_at")
-        if cooldown > 0 and last:
-            try:
-                last_at = datetime.strptime(str(last), "%Y-%m-%d %H:%M:%S")
-            except ValueError:
-                last_at = None
-            if last_at and datetime.now() - last_at < timedelta(hours=cooldown):
-                print(f"Failure alert suppressed (last sent at {last}, cooldown {cooldown}h).")
-                return
+        last_at = self._stored_time(last)
+        # Another account that fails is another fault, not a repetition.
+        repeated = set(failing) <= set(meta.get("last_failure_alert_for") or failing)
+        if last_at and repeated and utc_now() - last_at < timedelta(hours=cooldown):
+            print(f"Failure alert suppressed (last sent at {last}, cooldown {cooldown}h).")
+            return
         if self.notifier.send_failure_alert(problems):
-            meta["last_failure_alert_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            self.storage.save_meta(meta)
-            # The meta file must be committed even when the run fails, otherwise
-            # the cooldown resets on the next attempt. _apply() re-emits this at
-            # the end of the run, so remember it here as well.
-            self._alert_sent = True
-            self._emit_output("data_changed", "true")
+            meta["last_failure_alert_at"] = utc_stamp()
+            meta["last_failure_alert_for"] = failing
+            self._save_meta(meta)
 
     def _write_step_summary(self) -> None:
         """Publish a short, human-readable result to the Actions run summary.
@@ -1309,6 +1422,11 @@ class JournalMonitor:
             self._summary["result"] = "异常退出"
             self._summary["problems"] = [str(exc)]
             self._write_step_summary()
+            if mode != "test":
+                try:
+                    self._alert([f"检查程序异常退出：{exc}"])
+                except Exception as other:
+                    print(f"Could not send the failure alert: {other}")
             raise
         self._summary["result"] = "成功" if code == 0 else "失败"
         self._write_step_summary()
@@ -1356,6 +1474,7 @@ class JournalMonitor:
         self._summary["fetched"] = len(manuscripts)
         self._summary["accounts"] = getattr(self, "_account_rows", {}) or {}
         self._summary["problems"] = list(problems)
+        self._remember_refusals()
 
         if problems:
             # Alert first: the user must know that monitoring did not fully run.
@@ -1377,6 +1496,12 @@ class JournalMonitor:
                 return 1
 
         if not manuscripts:
+            if not problems and getattr(self, "_read", None):
+                # Every account is one that may be empty.
+                print("No manuscripts, and none were expected.")
+                self._summary["note"] = "所有账号都没有稿件，已在 ALLOW_EMPTY_ACCOUNTS 里允许。"
+                self._apply(self.storage.plan([], read=self._read))
+                return 0
             message = "No manuscripts were fetched. Check credentials, URLs, page structure, or debug artifacts."
             print(message)
             self._summary["note"] = message
@@ -1384,7 +1509,7 @@ class JournalMonitor:
                 return 1
             return 1 if problems else 0
 
-        result = self.storage.plan(manuscripts)
+        result = self.storage.plan(manuscripts, read=getattr(self, "_read", ()), unread=getattr(self, "_unread", {}).values())
         current = list(result.manuscripts.values())
         self._summary["new"] = sum(1 for item in result.changes if item.get("is_new"))
         self._summary["changed"] = sum(1 for item in result.changes if not item.get("is_new"))
@@ -1412,7 +1537,7 @@ class JournalMonitor:
                 # Say so once per day instead of leaving a red run behind.
                 print("Daily report skipped: every manuscript is archived, nothing to report.")
                 self._summary["note"] = "全部稿件均已归档，本周没有需要汇报的活跃稿件。"
-                self.storage.mark_daily_report_sent()
+                self._mark_report_sent()
                 self._apply(result)
                 return 1 if problems else 0
             # The weekly window is also a normal check window, so a new manuscript
@@ -1426,7 +1551,7 @@ class JournalMonitor:
                 # it contains can be retried on the next run.
                 print("Daily report could not be sent; stored state left unchanged for retry.")
                 return 1
-            self.storage.mark_daily_report_sent()
+            self._mark_report_sent()
             if result.has_changes:
                 if not self.notifier.send_change_notification(result.changes):
                     print("Change notification failed; stored state left unchanged for retry.")

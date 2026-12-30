@@ -136,6 +136,7 @@
             <label class="check"><input name="FAIL_ON_EMPTY" type="checkbox" />一篇稿件都没读到时算作失败<small>网站改版或登录出问题时，这样才会收到提醒。</small></label>
             <label>两次失败提醒至少间隔几小时<input name="ALERT_COOLDOWN_HOURS" inputmode="numeric" autocomplete="off" /></label>
             <label>哪些状态算“已结束”<input name="TERMINAL_STATUS_KEYWORDS" autocomplete="off" spellcheck="false" placeholder="留空用默认的一组" /><small>英文关键词，用逗号隔开，会取代默认的 accept、reject、withdrawn、published 等。只影响云端。</small></label>
+            <label>哪些账号可以没有稿件<input name="ALLOW_EMPTY_ACCOUNTS" autocomplete="off" spellcheck="false" placeholder="例如 IEEE#2" /><small>登录成功却一篇都没读到，平时算作失败。账号确实没有稿件时，把失败邮件里的账号名填在这里，用逗号隔开。</small></label>
             <div class="actions"><button class="primary" type="submit">保存</button></div>
           </form>
           <p id="options-note" class="result" role="status"></p>

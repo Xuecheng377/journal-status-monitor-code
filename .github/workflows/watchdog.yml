@@ -1,0 +1,43 @@
+name: Timer Watchdog
+
+# The one thing the monitor cannot report itself is that nobody starts it any
+# more. This does not check any manuscript; see watchdog.py.
+on:
+  schedule:
+    - cron: '43 1 * * *' # 09:43 Beijing time, once a day
+  workflow_dispatch:
+
+jobs:
+  watchdog:
+    # Forks and copies that never used the timer have nothing to watch.
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -c credential.helper='!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' \
+            fetch --depth=1 origin "$GITHUB_REF_NAME"
+          git checkout -q FETCH_HEAD
+
+      - name: Ask when the timer last started a check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_SCHEDULE: ${{ vars.CHECK_SCHEDULE }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_RECEIVER: ${{ secrets.EMAIL_RECEIVER }}
+          SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+        run: python3 -u watchdog.py

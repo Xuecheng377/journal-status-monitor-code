@@ -40,7 +40,7 @@ export async function record(storage, site, { manuscripts, error }, now) {
     await storage.set({ logins: { ...logins, [site]: { ...login, triedAt: now, problem: error.message, strikes, rejected } } });
     return { changes: [], records: [] };
   }
-  const result = advance(state, { own: absorb(state.own, manuscripts, now) }, now, !login.checkedAt);
+  const result = advance(state, { own: absorb(state.own, manuscripts, now, site) }, now, !login.checkedAt);
   const done = { ...login, triedAt: now, checkedAt: now, count: manuscripts.length, problem: "", strikes: 0, rejected: false };
   await storage.set({ logins: { ...logins, [site]: done }, state: { ...result.next, waiting: "" } });
   return result;

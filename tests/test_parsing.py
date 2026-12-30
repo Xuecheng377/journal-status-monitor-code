@@ -1,6 +1,10 @@
 """Parser regression tests driven by a fake WebDriver (no browser needed)."""
+import contextlib
+import io
 import unittest
+from unittest.mock import patch
 
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
 from selenium.webdriver.common.by import By
 
 from monitor import JournalMonitor
@@ -54,6 +58,13 @@ def parse(rows, source="IEEE"):
     monitor = JournalMonitor.__new__(JournalMonitor)
     monitor.driver = FakeDriver(rows)
     return monitor._parse_table_rows(source, "https://mc.manuscriptcentral.com/journal")
+
+
+def setUpModule():
+    # Nothing arrives late in a fake page.
+    waiting = patch("monitor.TABLE_WAIT_SECONDS", 0)
+    waiting.start()
+    unittest.addModuleCleanup(waiting.stop)
 
 
 class ParsingTests(unittest.TestCase):
@@ -339,6 +350,15 @@ class NavigationRowTests(unittest.TestCase):
                 self.assertEqual(manuscripts[0]["status"], "Under Review")
 
 
+    def test_a_row_without_a_number_is_kept_and_its_title_stays_out_of_the_log(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            (record,) = parse([["Submitted to Journal", "A Study of Testable Things under Changing Conditions", "02-Oct-2026"]])
+        self.assertEqual(record["id"], record["title"])
+        self.assertIn("without a manuscript number", printed.getvalue())
+        self.assertNotIn("Testable", printed.getvalue())
+
+
 class RevisionRowTests(unittest.TestCase):
     TITLE = "A Study of Testable Things under Changing Conditions"
     REX = " (REX-PROD-2-0000AAAA-0000-0000-0000-00000000000{})"
@@ -369,6 +389,52 @@ class RevisionRowTests(unittest.TestCase):
         draft = ["26-TIE-0001.R1", self.TITLE, "Draft", "20-Nov-2026"]
         for rows in ((old, draft), (draft, old)):
             self.assertEqual(self._parse(*rows), [("26-TIE-0001", 0, "Major Revision (01-Nov-2026)")])
+
+
+class FakeField:
+    def __init__(self, shown):
+        self.shown = shown
+
+    def is_displayed(self):
+        if self.shown is None:
+            raise StaleElementReferenceException()
+        return self.shown
+
+
+class LoginFieldTests(unittest.TestCase):
+    def find(self, *rounds, timeout=5):
+        """`rounds` are {selector: [field]} for each look at the page."""
+        looks = iter(rounds)
+        monitor = JournalMonitor.__new__(JournalMonitor)
+        page = {}
+
+        class Driver:
+            def find_elements(self, _by, selector):
+                if selector == "first":
+                    page.clear()
+                    page.update(next(looks))
+                return page.get(selector, [])
+
+        monitor.driver = Driver()
+        with patch("monitor.time.sleep"):
+            return monitor._find_first([(By.ID, "first"), (By.ID, "second")], timeout=timeout)
+
+    def test_the_first_name_the_site_uses_is_found_at_once(self):
+        field = FakeField(True)
+        self.assertIs(self.find({"second": [field]}), field)
+        self.assertIs(self.find({"first": [field], "second": [FakeField(True)]}), field)
+
+    def test_a_field_nobody_can_see_is_not_typed_into(self):
+        field = FakeField(True)
+        self.assertIs(self.find({"first": [FakeField(False)], "second": [field]}), field)
+
+    def test_a_page_that_is_still_being_drawn_is_looked_at_again(self):
+        field = FakeField(True)
+        self.assertIs(self.find({}, {"first": [FakeField(None)]}, {"second": [field]}), field)
+
+    def test_without_a_field_it_gives_up(self):
+        with self.assertRaises(TimeoutException):
+            self.find({"first": [FakeField(False)]}, timeout=0)
 
 
 class ChallengeDetectionTests(unittest.TestCase):

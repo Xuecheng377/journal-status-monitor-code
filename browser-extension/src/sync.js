@@ -4,6 +4,8 @@
 //   settings  {token, stateRepo, codeRepo, minutes, hours, notify}
 //   logins    {site: {...}}, see logins.js
 //   schedule  when the cloud checks, as last seen; null for the standard one
+//   accounts, mail   what was typed for the cloud (accounts.js, cloud.js)
+//   notesOf   the monitor repository that schedule, accounts and mail belong to
 //   state     {cloud, etag, own, data, snapshot, unseen, runs, checkedAt, error, waiting, handover, demo}
 //
 // `cloud` is the monitor's file and `own` what this browser read itself; `data`
@@ -11,9 +13,9 @@
 
 import { sampleData } from "./demo.js";
 import { fetchManuscripts, fetchRuns, REPO_NAME } from "./github.js";
-import { diffRecords, newsOf, papersOf, readRecords, snapshotOf } from "./model.js";
+import { diffRecords, healthOf, newsOf, papersOf, readRecords, snapshotOf } from "./model.js";
 import { combine } from "./records.js";
-import { STANDARD } from "./schedule.js";
+import { patience, STANDARD } from "./schedule.js";
 
 export const DEFAULTS = { token: "", stateRepo: "", codeRepo: "", minutes: 15, hours: 2, notify: true };
 export const INTERVALS = [5, 15, 30, 60];
@@ -52,7 +54,8 @@ export function advance(state, patch, now, quiet) {
   const next = { ...real, ...patch };
   next.data = combine(next.cloud, next.own);
   const records = readRecords(next.data);
-  const changes = diffRecords(demo ? undefined : state.snapshot, records).filter((change) => !(quiet && change.type === "new"));
+  const before = readRecords(state.data || {});
+  const changes = diffRecords(demo ? undefined : state.snapshot, records, before).filter((change) => !(quiet && change.type === "new"));
   next.snapshot = snapshotOf(records);
   next.unseen = keepExisting(next.unseen, records);
   for (const change of changes) {
@@ -117,7 +120,11 @@ export async function saveSettings(storage, input) {
   // every manuscript as new.
   const same = settings.stateRepo === saved.stateRepo;
   const kept = same ? { ...state, etag: "", handover: "" } : withoutCloud(state);
-  await storage.set({ settings, state: kept });
+  // Another monitor has other accounts and mail addresses. Notes about the old
+  // one would be shown as if they were its settings.
+  const { notesOf = saved.codeRepo } = await storage.get(["notesOf"]);
+  const foreign = settings.codeRepo && notesOf && notesOf !== settings.codeRepo;
+  await storage.set({ settings, state: kept, notesOf: settings.codeRepo || notesOf, ...(foreign && { accounts: {}, mail: {}, schedule: null }) });
   return {};
 }
 
@@ -135,10 +142,12 @@ export async function showDemo(storage, on, now) {
   await storage.set({ state: on ? { demo: true, data, snapshot: snapshotOf(readRecords(data)) } : {} });
 }
 
-export function badgeOf({ settings, state, logins = {} }) {
+export function badgeOf({ settings, state, logins = {}, schedule = STANDARD }, now = Date.now()) {
   const papers = state.data ? papersOf(readRecords(state.data)) : [];
   const count = papers.filter((paper) => newsOf(paper, state.unseen || {})).length;
   if (count) return { text: String(count), color: "#2563eb" };
-  const wrong = (settings.token && state.error) || Object.values(logins).some((login) => login.rejected);
+  // Nobody opens the popup to see that nothing was checked, so the badge says it.
+  const silent = settings.token && state.runs?.length && healthOf(state.runs, now, patience(schedule)).state === "bad";
+  const wrong = (settings.token && state.error) || silent || Object.values(logins).some((login) => login.rejected);
   return wrong ? { text: "!", color: "#b42318" } : { text: "", color: "#2563eb" };
 }

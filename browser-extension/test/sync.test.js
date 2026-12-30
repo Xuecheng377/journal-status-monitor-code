@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { STAGES } from "../src/model.js";
-import { badgeOf, checkSettings, DEFAULTS as EMPTY, load, markSeen, saveSettings, sync } from "../src/sync.js";
+import { badgeOf, checkSettings, DEFAULTS as EMPTY, disconnect, load, markSeen, saveSettings, sync } from "../src/sync.js";
 
 const KEY = "IEEE:id:26-tie-0001";
 const file = (status, extra = {}) => ({ [KEY]: { id: "26-TIE-0001", title: "A study", status, stage: "review" }, ...extra });
@@ -101,6 +101,45 @@ test("switching the data repository starts over instead of announcing everything
   assert.equal(store.values.settings.token, "t");
   const other = { "IEEE:id:x": { id: "X", title: "Other", status: "Accept" } };
   assert.equal((await sync(store, 2, reply(other))).changes.length, 0);
+});
+
+test("the badge says when the cloud has stopped checking", async () => {
+  const HOUR = 3600 * 1000;
+  const now = 100 * HOUR;
+  const badge = (runs, extra = {}) => badgeOf({ settings: { token: "t" }, state: { data: file("Submitted"), runs, ...extra } }, now).text;
+  const run = (hours, conclusion) => ({ at: now - hours * HOUR, conclusion, title: "Journal Status Monitor (normal window=2026-12-29T08)" });
+  assert.equal(badge([run(2, "success")]), "");
+  assert.equal(badge([run(13, "success")]), "!");
+  assert.equal(badge([run(2, "failure"), run(6, "success")]), "!");
+  // Not readable, or never set up: nothing has stopped.
+  assert.deepEqual([badge(null), badge([])], ["", ""]);
+  assert.equal(badge([run(13, "success")], { unseen: { [KEY]: { key: KEY, type: "status", to: "x", at: 1 } } }), "1", "news comes first");
+  assert.equal(badgeOf({ settings: { token: "" }, state: { runs: [run(13, "success")] } }, now).text, "");
+  assert.equal(badgeOf({ settings: { token: "t" }, state: { runs: [run(13, "success")] }, schedule: { hours: [8] } }, now).text, "", "one check a day");
+});
+
+test("notes about one monitor are not shown for another", async () => {
+  const notes = () => ({ accounts: { IEEE: { url: "u", email: "me@example.com" } }, mail: { sender: "me@example.com" }, schedule: { hours: [1] } });
+  const kept = ({ values }) => Boolean(values.accounts.IEEE && values.mail.sender && values.schedule);
+  const change = (store, codeRepo) => saveSettings(store, { ...DEFAULTS, codeRepo });
+  const store = memory({ settings: { ...DEFAULTS, token: "t" }, ...notes() });
+  await change(store, DEFAULTS.codeRepo);
+  assert.ok(kept(store));
+  // Leaving and coming back is no change.
+  await disconnect(store);
+  await saveSettings(store, { ...DEFAULTS, token: "t" });
+  assert.ok(kept(store));
+  await disconnect(store);
+  await saveSettings(store, { ...DEFAULTS, token: "t", codeRepo: "someone/else" });
+  assert.deepEqual([store.values.accounts, store.values.mail, store.values.schedule], [{}, {}, null]);
+  Object.assign(store.values, notes());
+  await change(store, "someone/else");
+  assert.ok(kept(store));
+  // Without a monitor for a while, they still belong to the last one.
+  await change(store, "");
+  assert.ok(kept(store));
+  await change(store, DEFAULTS.codeRepo);
+  assert.deepEqual(store.values.accounts, {});
 });
 
 test("settings are checked before they are saved", () => {

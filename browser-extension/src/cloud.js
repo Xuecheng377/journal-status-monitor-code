@@ -20,7 +20,9 @@ export const OPTIONS = {
   FAIL_ON_EMPTY: "true",
   ALERT_COOLDOWN_HOURS: "6",
   TERMINAL_STATUS_KEYWORDS: "",
+  ALLOW_EMPTY_ACCOUNTS: "",
 };
+const LISTS = ["TERMINAL_STATUS_KEYWORDS", "ALLOW_EMPTY_ACCOUNTS"];
 const MAIL = { sender: "EMAIL_SENDER", password: "EMAIL_PASSWORD", receivers: "EMAIL_RECEIVER", server: "SMTP_SERVER", port: "SMTP_PORT" };
 const SERVER = ["SMTP_SERVER", "SMTP_HOST", "SMTP_PORT"];
 const ADDRESS = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
@@ -127,7 +129,7 @@ export async function saveSchedule(storage, input, api = API) {
 export async function saveOptions(storage, input, api = API) {
   const { settings } = await open(storage);
   const wanted = Object.fromEntries(Object.keys(OPTIONS).map((name) => [name, String(input[name] ?? OPTIONS[name]).trim()]));
-  wanted.TERMINAL_STATUS_KEYWORDS = wanted.TERMINAL_STATUS_KEYWORDS.split(/[,;，；、\n]+/).map((word) => word.trim()).filter(Boolean).join(",");
+  for (const name of LISTS) wanted[name] = wanted[name].split(/[,;，；、\n]+/).map((word) => word.trim()).filter(Boolean).join(",");
   if (!/^\d{1,3}$/.test(wanted.ALERT_COOLDOWN_HOURS)) throw new Error("告警间隔要填 0 到 999 的整数");
   const [names, variables] = await Promise.all([api.fetchSecretNames(settings).catch(() => []), api.fetchVariables(settings)]);
   for (const [name, value] of Object.entries(wanted)) {

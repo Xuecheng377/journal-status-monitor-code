@@ -215,6 +215,10 @@ test("the cloud is told about good visits only, in the form it understands", asy
   };
   assert.equal(papersText(own, SITE), "26-tie-0001|Major Revision (01-Nov-2026)\n26-tie-0002|Under Review");
   assert.equal(await digest(papersText(own, SITE)), "074aa9757c46296d");
+  // What the last look did not show is not vouched for, so the cloud looks itself.
+  for (const doubt of [{ missing_since: "2026-12-29T08:00:00.000Z" }, { stale: true }]) {
+    assert.notEqual(papersText({ ...own, z: { id: "26-TIE-0009", status: "Submitted", url: TIE } }, SITE), papersText({ ...own, z: { id: "26-TIE-0009", status: "Submitted", url: TIE, ...doubt } }, SITE));
+  }
   const logins = { [SITE]: { url: TIE, email: "Me@Example.com", checkedAt: NOW }, "mc.manuscriptcentral.com/tfs-ieee": { url: TIE, email: "me@example.com", checkedAt: NOW, problem: "x" } };
   const store = memory({ settings: GITHUB, state: { own }, logins });
   const sent = [];

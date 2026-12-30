@@ -6,7 +6,9 @@
 
 - Cloudflare Worker 会在每个检查窗口的主时间点触发一次 GitHub `workflow_dispatch`
 - 27 分、37 分是兜底唤醒点，只在同一窗口还没有触发成功时才补触发
-- GitHub Actions 自带 `schedule` 已关闭，避免 Cloudflare 和 GitHub schedule 重复检查
+- 监控本身不用 GitHub Actions 自带的 `schedule`，避免重复检查。只有看门狗（`watchdog.yml`）每天用它跑一次，看定时器还在不在工作
+
+从零开始部署，见 [`DEPLOYMENT_GUIDE.md`](DEPLOYMENT_GUIDE.md)。
 
 ## 当前功能
 
@@ -22,11 +24,14 @@
 - 每周一状态报告当天只发送一次，多次兜底触发不会重复发
 - 状态数据保存到 `data/manuscripts.json`
 - 周报发送记录保存到 `data/manuscripts.meta.json`
-- 解析失败时在 `debug/` 落盘脱敏截图和 HTML，供动作日志定位；`debug/` 已被 `.gitignore` 忽略
+- 解析失败时在 `debug/` 留下排查材料：在 GitHub 上只留脱敏的文字快照，在本地运行时留截图和 HTML；`debug/` 已被 `.gitignore` 忽略
 - 抓取失败不再"绿色通过"：任一账号登录失败、解析为 0 条，都会让这次抓取判为失败
 - 失败的一轮不再直接变红：它会在窗口的兜底分钟（:27 / :37）自己排队重跑，那一轮保持绿色，所以"十分钟后自愈"的 Cloudflare 拦截不会给你发任何邮件
 - 只有窗口的**最后一次**唤醒仍然失败，运行才变红并发出告警邮件（手动触发、读不到 cron 时立即发，宁可多一封也不静默）
 - 登录页是 JS 渲染的：`title='' password_inputs=0` 只是页面还在绘制，程序会等 `LOGIN_WAIT_SECONDS` 秒再判断，不再把它当"登录失败"
+- 密码被网站拒绝时不再反复尝试；连续两次被拒绝后，定时检查暂停这个账号 24 小时，免得账号被锁。改好密码后手动运行一次就会重新尝试
+- 稿件从投稿系统的列表里消失超过 24 小时，会发一封邮件提醒你核对；某次没登录成功不算消失
+- 定时器停了也会发邮件：看门狗每天看一次，超过应有的间隔没有定时检查就提醒，之后每周一次
 - 邮件发送失败不会丢数据：状态先不落盘，下一轮继续重试，直到通知真正发出
 - 终态判定改为"覆盖词 + 关键词 - 否决词"：状态里带 `Reject` 就归档（含 `Reject and Resubmit`），`Required Reviews Completed`、`Awaiting Final Decision` 不会被误归档
 - 状态解析失败时保留上一次状态并标记 stale，不再发出 `Under Review -> Unknown` 这类假告警
@@ -70,7 +75,7 @@ Cloudflare Worker 每小时的 17、27、37 分醒来，看这个小时要不要
 
 周报的钟点和某次普通检查相同时，那一次由周报接管；不同时，周报另算一次检查。
 
-GitHub Actions 的 `schedule` 可能延迟或丢触发，因此当前项目不再依赖 GitHub schedule。Cloudflare Worker 会调用 GitHub `workflow_dispatch`，GitHub Actions 页面中的事件来源会显示为 `workflow_dispatch`。
+GitHub Actions 的 `schedule` 可能延迟或丢触发，因此检查时间不依赖它。Cloudflare Worker 会调用 GitHub `workflow_dispatch`，GitHub Actions 页面中的事件来源会显示为 `workflow_dispatch`。
 
 ## GitHub Secrets
 
@@ -120,7 +125,7 @@ GitHub Actions 的 `schedule` 可能延迟或丢触发，因此当前项目不�
 | --- | --- |
 | `EMAIL_SENDER` | 发件邮箱 |
 | `EMAIL_PASSWORD` | SMTP 授权码或应用专用密码 |
-| `EMAIL_RECEIVER` | 收件邮箱，多个收件人用英文逗号分隔 |
+| `EMAIL_RECEIVER` | 收件邮箱，多个收件人用逗号分隔 |
 | `SMTP_SERVER` 或 `SMTP_HOST` | 可选，SMTP 服务器地址 |
 | `SMTP_PORT` | 可选，SMTP 端口，常见为 `465` 或 `587` |
 
@@ -151,6 +156,8 @@ GITHUB_TOKEN
 - `Actions: Read and write`（触发检查）
 - `Variables: Read-only`（读检查时间；没有时用 `wrangler.toml` 里的时间）
 
+Token 到期后定时器就停了，看门狗会在一两天内发邮件提醒。换新 Token 只需重新运行 `wrangler secret put GITHUB_TOKEN`。
+
 部署命令：
 
 ```bash
@@ -177,7 +184,7 @@ journal-status-monitor-scheduler
 | 云端监控 → 检查情况 | 看今天完成几次、最近的运行，立即检查一次 | |
 | 云端监控 → 邮件 | 发件邮箱、授权码、收件邮箱、发信服务器，发测试邮件 | Secrets |
 | 云端监控 → 检查时间 | 每天几点检查、周报时间 | 变量 `CHECK_SCHEDULE` |
-| 云端监控 → 高级选项 | 归档、周报、失败提醒等六项 | 同名变量 |
+| 云端监控 → 高级选项 | 归档、周报、失败提醒等七项 | 同名变量 |
 | 稿件 → 恢复跟踪 | 继续跟踪一篇已结束的稿件 | 状态仓的 `data/manuscripts.json` |
 
 以前的本地配置网页（`local-config-ui`，`127.0.0.1:8976`）已经删除。它把高级选项存成 Secrets，这些值仍然有效；在扩展里保存以后，以同名变量为准。
@@ -252,38 +259,43 @@ python monitor.py --unarchive "part of the title"
 
 撤销后该稿件会重新参与监测，并记录 `unarchived_at` 时间。撤销过的记录会带上 `archive_suppressed: true`：只要状态不变，就不会又被自动归档。状态变了以后，恢复按正常规则判断。
 
-每周一状态报告发送成功后，会在 `data/manuscripts.meta.json` 记录当天已发送。当天后续兜底触发会跳过周报，避免重复发送。若当前没有活跃稿件，周报不会被标记为"已发送"，避免当天报告被静默吞掉。
+每周一状态报告发送成功后，会在 `data/manuscripts.meta.json` 记录当天已发送。当天后续兜底触发会跳过周报，避免重复发送。若当前没有活跃稿件，当天不发周报，也记为已处理。
 
-相关环境变量如下。其中 `ARCHIVE_TERMINAL`、`INCLUDE_ARCHIVED_IN_REPORT`、`TERMINAL_STATUS_KEYWORDS`、`FAIL_ON_EMPTY`、`NOTIFY_ON_FIRST_SEEN`、`ALERT_COOLDOWN_HOURS` 可以在扩展里改，工作流先读同名变量，没有时读同名 Secret：
+相关设置如下。前七个可以在扩展的“高级选项”里改。标有 ● 的在仓库的 `Settings` -> `Secrets and variables` -> `Actions` -> `Variables` 里加同名变量。没有标记的只在本地运行时有用；要在 GitHub 上改，得在 `monitor.yml` 的 `Run monitor` 步骤里加一行：
 
-| 变量 | 默认值 | 说明 |
+| 设置 | 默认值 | 说明 |
 | --- | --- | --- |
 | `ARCHIVE_TERMINAL` | `true` | 是否自动归档终态稿件 |
 | `INCLUDE_ARCHIVED_IN_REPORT` | `false` | 周报是否包含已归档稿件 |
-| `TERMINAL_STATUS_KEYWORDS` | 内置列表 | 自定义终态关键词，英文逗号分隔 |
-| `TERMINAL_STATUS_OVERRIDES` | `reject` | 覆盖词，命中即归档，优先于否决词 |
-| `TERMINAL_STATUS_VETOES` | 内置列表 | 自定义否决词，命中即不归档 |
-| `FIRST_SEEN_SILENT_STATUS_KEYWORDS` | `draft,incomplete,unsubmitted` | 首次发现时不单独提醒的状态（草稿类） |
-| `ALLOW_EMPTY_ACCOUNTS` | 空 | 允许"登录成功但解析到 0 篇"的账号名，默认视为解析故障并让运行失败 |
+| `TERMINAL_STATUS_KEYWORDS` | 内置列表 | 自定义终态关键词，逗号分隔 |
 | `FAIL_ON_EMPTY` | `true` | 一条稿件都没抓到是否判定为失败 |
 | `NOTIFY_ON_FIRST_SEEN` | `true` | 首次记录到稿件时是否发通知 |
-| `ALLOWED_URL_HOSTS` | 常见出版社域名 | 允许输入密码的域名后缀，英文逗号分隔 |
+| `ALERT_COOLDOWN_HOURS` | `6` | 同一失败两次告警的最小间隔；换了别的账号出错会立即告警 |
+| `ALLOW_EMPTY_ACCOUNTS` | 空 | 允许"登录成功但解析到 0 篇"的账号名，如 `IEEE#2`。默认视为解析故障并让运行失败 |
+| `TERMINAL_STATUS_OVERRIDES` ● | `reject` | 覆盖词，命中即归档，优先于否决词 |
+| `TERMINAL_STATUS_VETOES` ● | 内置列表 | 自定义否决词，命中即不归档 |
+| `FIRST_SEEN_SILENT_STATUS_KEYWORDS` ● | `draft,incomplete,unsubmitted` | 首次发现时不单独提醒的状态（草稿类） |
+| `ALLOWED_URL_HOSTS` ● | 常见出版社域名 | 允许输入密码的域名后缀，逗号分隔 |
+| `ALERT_ON_LAST_ATTEMPT_ONLY` ● | `true` | 只在窗口最后一次唤醒（17/27/37 中的 37）仍失败时才发告警邮件；设为 `false` 回到"第一次失败就发" |
 | `REQUIRE_HTTPS` | `true` | 是否强制登录地址使用 https |
 | `LOG_FULL_TITLES` | `false` | 动作日志是否打印完整论文题目 |
 | `STEALTH_MODE` | `true` | 是否传 `--disable-blink-features=AutomationControlled` 并去掉 `navigator.webdriver` 与 HeadlessChrome 标识 |
-| `ALERT_COOLDOWN_HOURS` | `6` | 同类失败告警的最小间隔，防止每 3 小时刷一次邮箱 |
-| `ALERT_ON_LAST_ATTEMPT_ONLY` | `true` | 只在窗口最后一次唤醒（17/27/37 中的 37）仍失败时才发告警邮件；设为 `false` 回到"第一次失败就发" |
 | `WINDOW_CRON_FILE` | `cloudflare-scheduler/wrangler.toml` | 从 Worker 的 cron 里读出唤醒分钟表，避免代码和调度各写一份 |
-| `CHALLENGE_WAIT_SECONDS` | `20` | 遇到人机校验页时最多等多久（等自动通过） |
-| `ACCOUNT_RETRIES` | `1` | 单个账号失败后重试次数，重试用全新会话 |
+| `CHALLENGE_WAIT_SECONDS` | `40` | 遇到人机校验页时最多等多久（等自动通过） |
+| `LOGIN_WAIT_SECONDS` | `30` | 登录框最多等多久 |
+| `ACCOUNT_RETRIES` | `2` | 单个账号失败后重试次数，重试用全新会话；密码被拒绝时不重试 |
+| `RETRY_BUDGET_MINUTES` | `12` | 一次运行超过这个时间后，不再重试账号 |
+| `REFUSED_PAUSE_HOURS` | `24` | 账号连续两次被拒绝后，定时检查暂停它多久 |
+| `RETENTION_DAYS` | `30` | 稿件从列表里消失多少天后删除记录；没登录成功的日子也不会误删 |
 
 ## 阶段和时间线
 
-`data/manuscripts.json` 的每条记录带三个字段，浏览器扩展和邮件都读它们：
+`data/manuscripts.json` 的每条记录带这些字段，浏览器扩展和邮件都读它们：
 
 | 字段 | 说明 |
 | --- | --- |
 | `stage` | 当前阶段：`draft`、`submitted`、`editor`、`review`、`decision`、`revision`、`accepted`、`rejected`、`withdrawn`、`transferred`、`other` |
+| `missing_since` | 从哪次检查起不在投稿系统的列表里（UTC）；重新出现后去掉 |
 | `history` | 状态变化记录，每项含 `at`（UTC 时间）、`status`、`stage`；最多保留 60 条，第一条带 `start: true` |
 | `submitted_at` | 投稿日期（`YYYY-MM-DD`）；投稿系统没有显示时没有这个字段 |
 
@@ -299,22 +311,22 @@ python monitor.py --unarchive "part of the title"
 
 ## 数据和隐私
 
-**代码仓可以公开，状态不能公开。** `data/manuscripts.json` 里有论文题目、稿件 ID、审稿状态和投稿链接，所以它不在代码仓里，而是放在一个**私有状态仓**（默认 `Xuecheng377/data_storage`）的 `data/manuscripts.json`。
+**代码仓可以公开，状态不能公开。** `data/manuscripts.json` 里有论文题目、稿件 ID、审稿状态和投稿链接，所以它不在代码仓里，而是放在一个**私有状态仓**（默认是同一个 GitHub 账号下的 `data_storage`）的 `data/manuscripts.json`。
 
 每次运行：
 
-1. `Restore state baseline` 步用 `STATE_REPO_TOKEN` 把私有状态仓 clone 到工作区的 `state/`（`state/` 已进 `.gitignore`，不会被提交回代码仓）；
+1. `Restore state baseline` 步用 `STATE_REPO_TOKEN` 把私有状态仓 clone 到工作区的 `state/`（`state/` 已进 `.gitignore`，不会被提交回代码仓）。这个 Token 只有本步和第 3 步拿得到，不写进磁盘；
 2. `DATA_FILE=state/data/manuscripts.json`，监控照常读写；
-3. 有真实变化时，`Commit state changes` 步把改动提交并推回**状态仓**的 `main`，代码仓里不再出现稿件数据。
+3. 有真实变化时，`Commit state changes` 步把改动提交并推回**状态仓**的默认分支，代码仓里不再出现稿件数据。
 
 需要的两个配置（代码仓 Settings → Secrets and variables → Actions）：
 
 | 名称 | 类型 | 值 |
 | --- | --- | --- |
 | `STATE_REPO_TOKEN` | Secret | 能读写私有状态仓的 PAT（Contents: Read and write） |
-| `STATE_REPO` | Variable | 状态仓全名，如 `Xuecheng377/data_storage`（不填则用默认值） |
+| `STATE_REPO` | Variable | 状态仓全名，如 `someone/data_storage`（不填则用默认值） |
 
-`STATE_REPO_TOKEN` 缺失时工作流会**直接失败**，而不是退回把数据写进代码仓。
+`STATE_REPO_TOKEN` 缺失，或状态仓里没有 `data/manuscripts.json` 时，工作流会**直接失败**并写明原因。第一次使用要自己新建这个文件，内容写 `{}`。
 
 `REQUIRE_BASELINE=true`（工作流已开）：抓到了稿件但基线文件不存在或损坏时，运行失败并保持状态不变。否则"文件没了"会被当成"所有稿件都是新稿"，发出一封把全部在投稿件报成新稿的邮件。
 
@@ -340,7 +352,15 @@ python monitor.py --unarchive "part of the title"
 
 ### 为什么 GitHub schedule 没按时运行？
 
-GitHub Actions 的 `schedule` 不保证准点，可能延迟，也可能在高负载时丢触发。当前项目已经关闭 GitHub schedule，改由 Cloudflare Worker 外部定时器触发 `workflow_dispatch`。
+GitHub Actions 的 `schedule` 不保证准点，可能延迟，也可能在高负载时丢触发。检查由 Cloudflare Worker 外部定时器触发 `workflow_dispatch`。`Timer Watchdog` 每天用一次 `schedule`，晚一点没有关系。
+
+### 收到“定时检查已经停了”的邮件怎么办？
+
+说明 Cloudflare 定时器很久没有启动检查，最常见的原因是它的 GitHub Token 过期了。在 GitHub 重新生成 Token，再到 `cloudflare-scheduler/` 运行 `wrangler secret put GITHUB_TOKEN`。如果是你自己想停，在 Actions 页面把 `Journal Status Monitor` 停用，就不会再收到提醒。
+
+### 提示“登录被拒绝”怎么办？
+
+先自己打开投稿网站登录一次。能登录，就在扩展的“投稿账号”页重新填密码；不能登录，先在网站上重设密码。然后点“立即检查一次”。定时检查在连续两次被拒绝后会暂停这个账号 24 小时，手动检查不受影响。
 
 ### 为什么 27 分、37 分没有出现新的 Actions 运行？
 
@@ -352,7 +372,7 @@ GitHub Actions 的 `schedule` 不保证准点，可能延迟，也可能在高�
 
 ### 稿件状态识别不正确怎么办？
 
-投稿系统页面结构可能变化。运行失败时会在 `debug/` 落盘脱敏后的截图和 HTML（密码输入框的值已替换为 `***`），动作日志会列出这些文件名。`debug/` 在 `.gitignore` 里，不会被提交。
+投稿系统页面结构可能变化。GitHub 上的运行只留脱敏的文字快照（在运行页面的 Artifacts 里，保留 7 天）。要看完整页面，在自己电脑上运行 `python tools/check_login.py`，它用同样的代码登录一次，失败时把截图和 HTML 存在 `debug/`（密码输入框的值已替换为 `***`）。
 
 ### 运行显示红色是不是说明监控坏了？
 
@@ -381,9 +401,9 @@ GitHub Actions 的 `schedule` 不保证准点，可能延迟，也可能在高�
 - 连续多次登录会提高被挑战的概率；把检查频率降到每天 2-3 次会明显更稳
 - GitHub 托管 runner 的 IP 属于数据中心网段，被挑战是常态，这一点无法只靠代码解决
 
-### 为什么 workflow 不再使用 `actions/checkout` 等 action？
+### 为什么 workflow 不用 `actions/checkout`？
 
-为了避免 GitHub 在下载 action 压缩包时偶发失败，当前 workflow 已尽量改为直接使用 runner 自带的 `git`、`python3` 和标准库完成 checkout、运行、提交数据和清理旧运行记录。这样也不会再触发 Node.js 20 action 弃用警告。
+为了避免 GitHub 在下载 action 压缩包时偶发失败，取代码、运行和提交数据都直接用 runner 自带的 `git` 和 `python3`。只有上传快照用了官方的 `actions/upload-artifact`，它失败不影响检查。
 
 ## 项目文件说明
 
@@ -392,6 +412,7 @@ GitHub Actions 的 `schedule` 不保证准点，可能延迟，也可能在高�
 | `monitor.py` | 登录投稿系统、抓取和解析稿件状态 |
 | `window_schedule.py` | 从 Worker 的 cron 读出唤醒分钟，决定"还有没有下一次机会" |
 | `retry_window.py` | 失败的一轮睡到下一个兜底分钟、自己排队重跑，让这一轮保持绿色 |
+| `watchdog.py` | 每天看一次定时器是否还在启动检查，停了就发邮件 |
 | `notification.py` | 生成并发送中文邮件、失败告警邮件 |
 | `storage.py` | 保存状态、比较变化、归档、撤销归档和周报防重复 |
 | `stages.py` | 把英文状态归到中文阶段 |
@@ -399,12 +420,13 @@ GitHub Actions 的 `schedule` 不保证准点，可能延迟，也可能在高�
 | `clock.py` | 时间换算：存 UTC，显示北京时间 |
 | `config.py` | 读取配置、终态判定、URL 白名单 |
 | `.github/workflows/monitor.yml` | GitHub Actions 工作流（含单元测试步骤） |
+| `.github/workflows/watchdog.yml` | 每天运行一次 `watchdog.py` |
 | `cloudflare-scheduler/` | Cloudflare 外部定时器（`node --test` 覆盖窗口逻辑） |
 | `browser-extension/` | Edge / Chrome 浏览器扩展，也是配置界面（`npm test` 覆盖登录流程、稿件解析、数据处理、同步和配置） |
 | `tests/` | Python 单元测试，`python -m unittest discover -s tests -t .` |
-| `tools/check_login.py` | 手动排查登录问题的脚本，不属于自动测试 |
+| `tools/check_login.py` | 手动排查登录问题：用监控自己的代码登录一次，不保存、不发邮件 |
 | `.env.example` | 本地环境变量示例 |
-| `DEPLOYMENT_GUIDE.md` | 早期部署说明 |
+| `DEPLOYMENT_GUIDE.md` | 从零开始的部署步骤 |
 
 ## 本地测试
 

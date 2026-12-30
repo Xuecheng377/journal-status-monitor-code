@@ -1,6 +1,6 @@
 // The "云端监控" tab: how the monitor on GitHub is doing, and its settings.
 import { dateText } from "./src/model.js";
-import { DAYS, nextWindow, readRun, today } from "./src/schedule.js";
+import { DAYS, nextWindow, readRuns, today } from "./src/schedule.js";
 import { el, send, showProblem } from "./src/view.js";
 
 const $ = (id) => document.getElementById(id);
@@ -16,7 +16,7 @@ export function updateCloud({ settings, state, schedule }) {
   clearTimeout(timer);
   if ($("cloud").hidden) return;
   const now = Date.now();
-  const runs = state.runs?.map(readRun);
+  const runs = state.runs && readRuns(state.runs);
   const { planned, done, missed } = today(schedule, state.runs, now);
   const passed = runs?.find((run) => run.state === "good" && !run.test);
   const lines = [

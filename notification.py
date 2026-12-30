@@ -7,11 +7,16 @@ import ssl
 from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import formataddr, formatdate, make_msgid
 from typing import Dict, List
 
 from clock import beijing_stamp, shown
 from config import Config
 from stages import stage_label
+
+
+# Encrypted from the first byte; every other port starts plain and upgrades.
+SSL_PORTS = {465, 994}
 
 
 def c(value: str) -> str:
@@ -41,6 +46,12 @@ CN_MANUSCRIPT_ID = c(r"\u7a3f\u4ef6 ID")
 CN_STATUS_CHANGE = c(r"\u72b6\u6001\u53d8\u5316")
 CN_STAGE = c(r"\u6240\u5904\u9636\u6bb5")
 CN_SAME_TITLE = c(r"\u540c\u9898\u7a3f\u4ef6")
+CN_MISSING = "\u5df2\u4e0d\u5728\u7a3f\u4ef6\u5217\u8868\u91cc"
+CN_MISSING_NOTE = (
+    "\u6295\u7a3f\u7cfb\u7edf\u7684\u7a3f\u4ef6\u5217\u8868\u91cc\u5df2\u7ecf\u6ca1\u6709\u8fd9\u7bc7\uff0c"
+    "\u53ef\u80fd\u662f\u64a4\u7a3f\u3001\u8f6c\u6295\u6216\u6362\u4e86\u4f4d\u7f6e\uff0c\u8bf7\u767b\u5f55\u6838\u5bf9\u3002"
+)
+CN_NOTE = "\u8bf4\u660e"
 CN_CHANGED_AT = c(r"\u53d8\u5316\u65f6\u95f4")
 CN_CURRENT_STATUS = c(r"\u5f53\u524d\u72b6\u6001")
 CN_CHECKED_AT = c(r"\u68c0\u67e5\u65f6\u95f4")
@@ -142,25 +153,31 @@ class EmailNotifier:
 
     def _send(self, subject: str, text_body: str, html_body: str) -> bool:
         message = MIMEMultipart("alternative")
-        message["From"] = Header(f"{CN_FROM_NAME} <{self.sender}>", "utf-8")
-        message["To"] = Header(", ".join(self.receivers), "utf-8")
+        # Only the name may be encoded. With the address inside the encoded text
+        # the header names no sender, and QQ Mail refuses such a mail.
+        message["From"] = formataddr((CN_FROM_NAME, self.sender))
+        message["To"] = ", ".join(self.receivers)
         message["Subject"] = Header(subject, "utf-8")
+        message["Date"] = formatdate()
+        message["Message-ID"] = make_msgid(domain=str(self.sender).rsplit("@", 1)[-1])
         message.attach(MIMEText(text_body, "plain", "utf-8"))
         message.attach(MIMEText(html_body, "html", "utf-8"))
 
         try:
-            print(f"Sending email to {', '.join(self.receivers)} through {self.smtp_host}:{self.smtp_port}...")
-            if self.smtp_port == 465:
-                with smtplib.SMTP_SSL(
-                self.smtp_host, self.smtp_port, timeout=30, context=ssl.create_default_context()
-            ) as server:
-                    server.login(self.sender, self.password)
-                    server.sendmail(self.sender, self.receivers, message.as_string())
+            # Only the number: GitHub masks a secret as a whole, not one address of it.
+            print(f"Sending email to {len(self.receivers)} receiver(s) through {self.smtp_host}:{self.smtp_port}...")
+            context = ssl.create_default_context()
+            if self.smtp_port in SSL_PORTS:
+                server = smtplib.SMTP_SSL(self.smtp_host, self.smtp_port, timeout=30, context=context)
             else:
-                with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=30) as server:
-                    server.starttls(context=ssl.create_default_context())
-                    server.login(self.sender, self.password)
-                    server.sendmail(self.sender, self.receivers, message.as_string())
+                server = smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=30)
+            with server:
+                if self.smtp_port not in SSL_PORTS:
+                    server.starttls(context=context)
+                server.login(self.sender, self.password)
+                refused = server.sendmail(self.sender, self.receivers, message.as_string())
+            if refused:
+                print(f"{len(refused)} of {len(self.receivers)} receiver(s) refused by the mail server.")
             print("Email sent.")
             return True
         except Exception as exc:
@@ -235,8 +252,8 @@ class EmailNotifier:
   {self._field(CN_SOURCE, f'<span class="badge">{html.escape(str(item.get("source", "")))}</span>', raw=True)}
   {self._field(CN_MANUSCRIPT_ID, html.escape(str(item.get("id", ""))), raw=True)}
   {self._field(CN_SAME_TITLE, self._same_title(item)) if item.get("same_title") else ""}
-  {self._field(CN_STATUS_CHANGE, f'<span class="old">{html.escape(str(item.get("old_status", "")))}</span> -> <span class="new">{html.escape(str(item.get("new_status", "")))}</span>', raw=True)}
-  {self._field(CN_STAGE, stage_label(item.get("new_status")))}
+  {self._field(CN_STATUS_CHANGE, f'<span class="old">{html.escape(str(item.get("old_status", "")))}</span> -> <span class="new">{html.escape(self._new_status(item))}</span>', raw=True)}
+  {self._field(CN_NOTE, CN_MISSING_NOTE) if item.get("missing") else self._field(CN_STAGE, stage_label(item.get("new_status")))}
   {self._field(CN_CHANGED_AT, html.escape(shown(item.get("changed_at"))), raw=True)}
   {self._link_html(item.get("url"))}
 </div>"""
@@ -254,6 +271,7 @@ class EmailNotifier:
   {self._field(CN_MANUSCRIPT_ID, html.escape(str(item.get("id", ""))), raw=True)}
   {self._field(CN_CURRENT_STATUS, f'<span class="status">{html.escape(str(item.get("status", "")))}</span>', raw=True)}
   {self._field(CN_STAGE, stage_label(item.get("status")))}
+  {self._field(CN_NOTE, CN_MISSING_NOTE) if item.get("missing_since") else ""}
   {self._field(CN_CHECKED_AT, html.escape(shown(item.get("last_checked"))), raw=True)}
   {self._link_html(item.get("url"))}
 </div>"""
@@ -265,6 +283,10 @@ class EmailNotifier:
     def _field(label: str, value: str, raw: bool = False) -> str:
         rendered = value if raw else html.escape(value)
         return f'<div class="meta"><span class="label">{html.escape(label)}</span>{rendered}</div>'
+
+    @staticmethod
+    def _new_status(item: Dict) -> str:
+        return CN_MISSING if item.get("missing") else str(item.get("new_status", ""))
 
     @staticmethod
     def _same_title(item: Dict) -> str:
@@ -288,8 +310,8 @@ class EmailNotifier:
                     f"   {CN_SOURCE}: {item.get('source', '')}",
                     f"   {CN_MANUSCRIPT_ID}: {item.get('id', '')}",
                     *([f"   {CN_SAME_TITLE}: {EmailNotifier._same_title(item)}"] if item.get("same_title") else []),
-                    f"   {CN_STATUS_CHANGE}: {item.get('old_status', '')} -> {item.get('new_status', '')}",
-                    f"   {CN_STAGE}: {stage_label(item.get('new_status'))}",
+                    f"   {CN_STATUS_CHANGE}: {item.get('old_status', '')} -> {EmailNotifier._new_status(item)}",
+                    f"   {CN_NOTE}: {CN_MISSING_NOTE}" if item.get("missing") else f"   {CN_STAGE}: {stage_label(item.get('new_status'))}",
                     f"   {CN_CHANGED_AT}: {shown(item.get('changed_at'))}",
                     f"   {CN_SUBMISSION_SYSTEM}: {item.get('url', '')}",
                     "",
@@ -308,6 +330,7 @@ class EmailNotifier:
                     f"   {CN_MANUSCRIPT_ID}: {item.get('id', '')}",
                     f"   {CN_CURRENT_STATUS}: {item.get('status', '')}",
                     f"   {CN_STAGE}: {stage_label(item.get('status'))}",
+                    *([f"   {CN_NOTE}: {CN_MISSING_NOTE}"] if item.get("missing_since") else []),
                     f"   {CN_CHECKED_AT}: {shown(item.get('last_checked'))}",
                     f"   {CN_SUBMISSION_SYSTEM}: {item.get('url', '')}",
                     "",

@@ -11,10 +11,10 @@ const DEFAULT_REF = "main";
 // schedule needs no deployment.
 const SCHEDULE_VARIABLE = "CHECK_SCHEDULE";
 const DEFAULT_REPORT_HOUR = 8; // Beijing hour for the weekly report
-const DEFAULT_REPORT_DAY = 1; // ISO weekday: 1 = Monday
+const DEFAULT_REPORT_DAY = 1; // 1 = Monday; Sunday is 0 or 7
 const DEFAULT_NORMAL_HOURS = "0,4,8,12,16,20"; // Beijing hours: one check every 4 hours
 const DEFAULT_WINDOW_MINUTE = 17; // first minute of the weekly report window
-const DEFAULT_WINDOW_TOLERANCE_MINUTES = 20; // covers the :17 SQL + :27/:37 fallbacks
+const DEFAULT_WINDOW_TOLERANCE_MINUTES = 20; // covers the :17 start + :27/:37 fallbacks
 const DEFAULT_LOOKBACK_MINUTES = 45;
 
 function beijingTime(date = new Date()) {
@@ -53,7 +53,7 @@ function scheduleConfig(env = {}) {
   const windowMinute = toInt(env.WINDOW_MINUTE, DEFAULT_WINDOW_MINUTE);
   return {
     reportHour: toInt(env.DAILY_REPORT_HOUR, DEFAULT_REPORT_HOUR),
-    reportDay: toInt(env.WEEKLY_REPORT_DAY, DEFAULT_REPORT_DAY),
+    reportDay: toInt(env.WEEKLY_REPORT_DAY, DEFAULT_REPORT_DAY) % 7,
     normalHours: parseHourList(env.NORMAL_HOURS, DEFAULT_NORMAL_HOURS),
     windowMinute,
     // Normal checks have their own first minute. Without it they share the
@@ -170,9 +170,10 @@ async function alreadyDispatchedForWindow(env, token, window) {
     if (!sameWindow) {
       return false;
     }
-    // A queued or successful run already covers this window; a failed one is
-    // worth retrying on the fallback minute.
-    return run.status !== "completed" || run.conclusion !== "failure";
+    // A queued or successful run already covers this window. Any other end is
+    // worth another try at the fallback minute: GitHub also cancels a waiting
+    // run when a newer one takes its place, and stops one that takes too long.
+    return run.status !== "completed" || run.conclusion === "success";
   });
 }
 

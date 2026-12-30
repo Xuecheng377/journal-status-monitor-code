@@ -81,6 +81,7 @@ export function readRecords(data) {
         url: safeUrl(record.url),
         archived: Boolean(record.archived),
         stale: Boolean(record.stale),
+        missingSince: parseTime(record.missing_since),
         firstSeen: parseTime(record.first_seen),
         submittedAt: parseTime(record.submitted_at),
         history,
@@ -144,15 +145,22 @@ export function snapshotOf(records) {
   return Object.fromEntries(records.map((record) => [record.key, record.status]));
 }
 
-/** What changed since the snapshot. Without one this is the first read: nothing is news. */
-export function diffRecords(snapshot, records) {
+/**
+ * What changed since the snapshot. Without one this is the first read: nothing is
+ * news. `before` are the records of the snapshot: a paper that gets its number
+ * gets another key, and is no new paper.
+ */
+export function diffRecords(snapshot, records, before = []) {
   if (!snapshot) return [];
+  const keys = new Set(records.map((record) => record.key));
+  const gone = before.filter((record) => !keys.has(record.key));
   const changes = [];
   for (const record of records) {
-    if (!Object.hasOwn(snapshot, record.key)) changes.push({ key: record.key, type: "new", to: record.status });
-    else if (snapshot[record.key] !== record.status) {
-      changes.push({ key: record.key, type: "status", from: snapshot[record.key], to: record.status });
-    }
+    const title = titleKey(record.title);
+    const old = gone.find((one) => title && titleKey(one.title) === title && one.journal.name === record.journal.name);
+    const from = Object.hasOwn(snapshot, record.key) ? snapshot[record.key] : old?.status;
+    if (from === undefined) changes.push({ key: record.key, type: "new", to: record.status });
+    else if (from !== record.status) changes.push({ key: record.key, type: "status", from, to: record.status });
   }
   return changes;
 }
@@ -199,6 +207,9 @@ export function ageText(record, now) {
   if (!since || since > now) return "";
   return `${record.submittedAt ? "已投" : "已跟踪"} ${Math.floor((now - since) / DAY)} 天`;
 }
+
+/** One look at a list that was still loading is no reason to say so. */
+export const isGone = (record, now) => !record.archived && Boolean(record.missingSince) && now - record.missingSince >= DAY;
 
 export function agoText(time, now) {
   if (!time) return "";

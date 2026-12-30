@@ -100,17 +100,18 @@ test("invalid vars fall back to the documented defaults", () => {
   assert.equal(config.windowMinute, 17);
   assert.deepEqual(Array.from(config.normalHours).sort((a, b) => a - b), [0, 4, 8, 12, 16, 20]);
 });
+
 // ---------------------------------------------- the schedule in the repository
 const SAVED = '{"hours":[9,21],"reportDay":0,"reportHour":7}';
 
 /** Runs one wake-up against a pretended GitHub; returns what was dispatched. */
-async function wake(date, variable, env = {}) {
+async function wake(date, variable, env = {}, runs = []) {
   const calls = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (url, options = {}) => {
     if (url.includes("/actions/variables/CHECK_SCHEDULE")) return variable();
     if (options.method === "POST") calls.push(JSON.parse(options.body).inputs);
-    return Response.json({ workflow_runs: [] });
+    return Response.json({ workflow_runs: runs });
   };
   let work;
   try {
@@ -138,6 +139,26 @@ test("without a readable schedule the deployed one goes on", async () => {
   for (const variable of [...answers, down, () => Response.json({ value: "{}" }), () => Response.json({ value: "nonsense" })]) {
     assert.equal((await wake(beijing(2026, 10, 21, 12, 17), variable)).length, 1);
     assert.equal((await wake(beijing(2026, 10, 21, 9, 17), variable)).length, 0);
+  }
+});
+
+test("only a check that waits, runs or succeeded covers its window", async () => {
+  const run = (status, conclusion, window = "2026-10-21T12") => ({
+    status, conclusion, created_at: new Date().toISOString(), display_title: `Journal Status Monitor (normal window=${window})`,
+  });
+  const none = () => new Response("", { status: 404 });
+  const again = async (...runs) => (await wake(beijing(2026, 10, 21, 12, 27), none, {}, runs)).length === 1;
+  for (const status of ["queued", "in_progress"]) assert.equal(await again(run(status, null)), false, status);
+  assert.equal(await again(run("completed", "success")), false);
+  for (const end of ["failure", "cancelled", "timed_out", "startup_failure"]) assert.equal(await again(run("completed", end)), true, end);
+  assert.equal(await again(run("completed", "failure"), run("completed", "success")), false);
+  assert.equal(await again(run("completed", "success", "2026-10-21T08")), true);
+});
+
+test("Sunday may be written as 0 or 7", () => {
+  for (const day of ["0", "7"]) {
+    assert.equal(resolveWindow(beijing(2026, 10, 25, 8, 17), { WEEKLY_REPORT_DAY: day })?.mode, "daily_report");
+    assert.equal(resolveWindow(beijing(2026, 10, 26, 8, 17), { WEEKLY_REPORT_DAY: day })?.mode, "normal");
   }
 });
 

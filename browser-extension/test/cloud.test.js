@@ -141,6 +141,9 @@ test("options become variables, which win over the old secrets", async () => {
   api.log.length = 0;
   await saveOptions(memory(), { ...OPTIONS, ALERT_COOLDOWN_HOURS: "12", NOTIFY_ON_FIRST_SEEN: "false" }, api);
   assert.deepEqual(api.log, [["no variable", "TERMINAL_STATUS_KEYWORDS"]]);
+  api.log.length = 0;
+  await saveOptions(memory(), { ...OPTIONS, ALERT_COOLDOWN_HOURS: "12", NOTIFY_ON_FIRST_SEEN: "false", ALLOW_EMPTY_ACCOUNTS: "IEEE#2；Elsevier，" }, api);
+  assert.deepEqual(api.log, [["variable", "ALLOW_EMPTY_ACCOUNTS", "IEEE#2,Elsevier"]]);
   await assert.rejects(saveOptions(memory(), { ...OPTIONS, ALERT_COOLDOWN_HOURS: "often" }, api), /整数/);
 });
 

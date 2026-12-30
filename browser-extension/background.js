@@ -7,6 +7,9 @@ import { forget, unlock } from "./src/vault.js";
 import { obstacle, visit } from "./src/visit.js";
 
 const store = chrome.storage.local;
+// The passwords and the token are none of the business of a web page's process.
+// Older browsers cannot restrict this storage; there it stays as it was.
+store.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })?.catch(() => {});
 const READ = "sync";
 const VISIT = "visit";
 const NOTICES_AT_ONCE = 3;
@@ -160,7 +163,9 @@ const besides = {
   },
 };
 
-chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  // Only the popup and the panel give orders, never a tab on a web site.
+  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
   const type = message?.type;
   let answer;
   if (Object.hasOwn(actions, type)) answer = inOrder(() => actions[type](message));

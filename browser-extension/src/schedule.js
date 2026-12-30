@@ -65,10 +65,24 @@ export function readRun({ at, url, title, conclusion }) {
   return { at, url, window, manual: !window, kind: KINDS[mode] || "检查", test: mode === "test", state, result };
 }
 
+/**
+ * All runs in words, newest first as GitHub lists them. A window is only started
+ * again when the run before it failed; that one ends green all the same, so that
+ * GitHub sends no mail about it (retry_window.py), but it was no success.
+ */
+export function readRuns(runs) {
+  const later = new Set();
+  return (runs || []).map(readRun).map((run) => {
+    const held = later.has(run.window) && run.state === "good";
+    if (run.window) later.add(run.window);
+    return held ? { ...run, state: "quiet", result: "没查成，已重试" } : run;
+  });
+}
+
 /** Today's checks: how many are planned, done, and overdue without a success. */
 export function today(schedule, runs, now) {
   const planned = windowsOf(schedule, now);
-  const read = (runs || []).map(readRun);
+  const read = readRuns(runs);
   // GitHub only listed the latest runs: nothing can be said about earlier ones.
   const from = read.length >= RUNS ? read.at(-1).at : 0;
   const has = (key, states) => read.some((run) => run.window === key && states.includes(run.state));

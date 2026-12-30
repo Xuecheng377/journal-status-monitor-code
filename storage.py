@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List
 
+from browser_check import site_of
 from clock import beijing_today, utc_now, utc_stamp
 from config import Config, is_unknown_status
 from stages import stage_of
@@ -18,6 +19,10 @@ VOLATILE_FIELDS = {"last_checked"}
 
 # Status changes kept per manuscript; far more than one paper ever goes through.
 HISTORY_LIMIT = 60
+
+# How long a paper may be gone from the list before the owner is told. One look
+# at a list that was still loading is no reason for a mail.
+MISSING_NOTICE_HOURS = 24
 
 
 @dataclass
@@ -82,7 +87,6 @@ class ManuscriptStorage:
 
     def save_manuscripts(self, manuscripts: Dict) -> None:
         cleaned = self._merge_duplicate_records(manuscripts)
-        cleaned = self._cleanup_old_records(cleaned, Config.RETENTION_DAYS)
         tmp_file = f"{self.data_file}.tmp"
         with open(tmp_file, "w", encoding="utf-8") as file:
             json.dump(cleaned, file, ensure_ascii=False, indent=2, sort_keys=True)
@@ -201,6 +205,14 @@ class ManuscriptStorage:
         return str(value or "unknown").strip() or "unknown"
 
     @staticmethod
+    def has_number(manuscript_id: object, title: object) -> bool:
+        """False when the row had no manuscript number and carries its title instead."""
+        if ManuscriptStorage._id_quality(manuscript_id) < 5:
+            return False
+        name = ManuscriptStorage._identity_title(manuscript_id)
+        return not ManuscriptStorage._identity_title(title).startswith(name)
+
+    @staticmethod
     def _record_key(record: Dict) -> str:
         """Stable key: manuscript id first, title only as a fallback.
 
@@ -210,34 +222,90 @@ class ManuscriptStorage:
         """
         source = ManuscriptStorage._source(record.get("source"))
         manuscript_id = str(record.get("id", "")).strip()
-        if manuscript_id and ManuscriptStorage._id_quality(manuscript_id) >= 5:
+        if ManuscriptStorage.has_number(manuscript_id, record.get("title")):
             return f"{source}:id:{manuscript_id.lower()}"
         identity = ManuscriptStorage._identity_title(record.get("title"))
         return f"{source}:title:{identity or manuscript_id or 'unknown'}"
 
     def _build_index(self, data: Dict) -> tuple[Dict, Dict]:
-        by_id: Dict[tuple[str, str], str] = {}
-        by_title: Dict[tuple[str, str], str] = {}
+        """Keys by (source, number), and by paper: same source, site and title."""
+        index: tuple[Dict, Dict] = ({}, {})
         for key, record in data.items():
-            if not isinstance(record, dict):
-                continue
-            source = self._source(record.get("source")).lower()
-            manuscript_id = str(record.get("id", "")).strip()
-            if manuscript_id:
-                by_id.setdefault((source, manuscript_id.lower()), key)
-            identity = self._identity_title(record.get("title"))
-            if identity:
-                by_title.setdefault((source, identity), key)
-        return by_id, by_title
+            if isinstance(record, dict):
+                self._index(index, key, record)
+        return index
+
+    def _index(self, index: tuple[Dict, Dict], key: str, record: Dict) -> None:
+        by_id, by_paper = index
+        manuscript_id = str(record.get("id", "")).strip()
+        if manuscript_id:
+            by_id.setdefault((self._source(record.get("source")).lower(), manuscript_id.lower()), key)
+        paper = self._paper_of(record)
+        if paper and key not in by_paper.setdefault(paper, []):
+            by_paper[paper].append(key)
+
+    @staticmethod
+    def _paper_of(record: Dict) -> tuple[str, str, str] | None:
+        identity = ManuscriptStorage._identity_title(record.get("title"))
+        return (ManuscriptStorage._source(record.get("source")).lower(), site_of(record.get("url")), identity) if identity else None
+
+    def _find_record(self, manuscript: Dict, updated: Dict, index: tuple[Dict, Dict], touched: set) -> tuple[str | None, bool]:
+        """(key of the stored record this row belongs to, may the row be ignored).
+
+        A number is authoritative: 26-TIE-0002 is a new submission even though
+        the title is that of the rejected 26-TIE-0001. The title only decides
+        while one side has no number, because the portal has not given one yet or
+        did not show it.
+        """
+        by_id, by_paper = index
+        manuscript_id = str(manuscript.get("id", "")).strip()
+        title = manuscript.get("title")
+        status = str(manuscript.get("status", "")).strip()
+        known = by_id.get((self._source(manuscript.get("source")).lower(), manuscript_id.lower())) if manuscript_id else None
+        if known in updated:
+            return known, False
+
+        paper = self._paper_of(manuscript)
+        same = {key: updated[key] for key in by_paper.get(paper, []) if key in updated}
+        numbered = {key for key, record in same.items() if self.has_number(record.get("id"), record.get("title"))}
+        if self.has_number(manuscript_id, title):
+            # The paper that was waiting for its number. A draft was never
+            # announced, so its first number is still news.
+            waiting = [
+                key for key, record in same.items()
+                if key not in numbered and key not in touched and not record.get("archived")
+                and not self._is_silent_first_seen_status(record.get("status"))
+            ]
+            return (waiting[0] if waiting else None), False
+
+        nameless = [key for key in same if key not in numbered]
+        if nameless:
+            return nameless[0], False
+        ongoing = [key for key in numbered if not same[key].get("archived")]
+        ended = [key for key in numbered if status in (same[key].get("status"), same[key].get("last_seen_status"))]
+        for keys in (ongoing, ended):
+            free = [key for key in keys if key not in touched]
+            if keys:
+                # When the row with the number is on the page too, that one counts.
+                return (max(free), False) if free else (None, True)
+        # A draft next to an ended paper: nothing to tell until it is submitted.
+        return None, bool(numbered) and self._is_silent_first_seen_status(status)
 
     # ----------------------------------------------------------------- records
     @staticmethod
     def _prefer_record(existing: Dict, candidate: Dict) -> Dict:
-        existing_score = ManuscriptStorage._status_score(existing.get("status"))
-        candidate_score = ManuscriptStorage._status_score(candidate.get("status"))
-        chosen = candidate.copy() if candidate_score > existing_score else existing.copy()
-        other = existing if chosen is candidate else candidate
-        if ManuscriptStorage._id_quality(other.get("id")) > ManuscriptStorage._id_quality(chosen.get("id")):
+        def weight(record: Dict) -> tuple:
+            # The later look knows better; the status only decides between equals.
+            checked = ManuscriptStorage._parse_time(record.get("last_checked")) or datetime.min
+            return checked, ManuscriptStorage._status_score(record.get("status"))
+
+        chosen, other = (candidate, existing) if weight(candidate) > weight(existing) else (existing, candidate)
+        chosen = chosen.copy()
+        def number(record: Dict) -> tuple:
+            named = ManuscriptStorage.has_number(record.get("id"), record.get("title"))
+            return named, ManuscriptStorage._id_quality(record.get("id"))
+
+        if number(other) > number(chosen):
             chosen["id"] = other.get("id", "")
         chosen["title"] = ManuscriptStorage._display_title(chosen.get("title"))
         if existing.get("first_seen") and candidate.get("first_seen"):
@@ -279,25 +347,25 @@ class ManuscriptStorage:
             else:
                 merged[merged_key] = normalized
 
-        # Legacy title-keyed records (written before the id was parsed) would
-        # otherwise linger as a phantom twin of the id-keyed record with the same
-        # title, and show up twice in the weekly report.
-        by_title: Dict[tuple[str, str], str] = {}
+        # A record without a number would otherwise linger as a phantom twin of the
+        # numbered record of the same paper and show up twice in the weekly report.
+        # One that is ongoing while the other has ended is no twin: that is the
+        # next submission, still waiting for its number.
+        twins: Dict[tuple[str, str, str], List[str]] = {}
         for key, record in merged.items():
-            if ":id:" not in key:
+            paper = self._paper_of(record)
+            if paper and self.has_number(record.get("id"), record.get("title")):
+                twins.setdefault(paper, []).append(key)
+        for key, record in list(merged.items()):
+            same = twins.get(self._paper_of(record), [])
+            if not same or key in same:
                 continue
-            identity = self._identity_title(record.get("title"))
-            if identity:
-                by_title.setdefault((self._source(record.get("source")).lower(), identity), key)
-        for key in list(merged):
-            if ":id:" in key:
-                continue
-            record = merged[key]
-            identity = self._identity_title(record.get("title"))
-            twin = by_title.get((self._source(record.get("source")).lower(), identity)) if identity else None
-            if twin and twin in merged:
+            twin = next((one for one in same if bool(merged[one].get("archived")) == bool(record.get("archived"))), None)
+            if twin:
                 merged[twin] = self._prefer_record(merged[twin], record)
-                merged.pop(key, None)
+                merged.pop(key)
+            elif not record.get("archived") and self._is_silent_first_seen_status(record.get("status")):
+                merged.pop(key)
         return merged
 
     @staticmethod
@@ -311,24 +379,34 @@ class ManuscriptStorage:
                 continue
         return None
 
-    def _cleanup_old_records(self, manuscripts: Dict, days: int) -> Dict:
-        if days <= 0:
-            return manuscripts
-        threshold = utc_now() - timedelta(days=days)
-        cleaned = {}
-        removed = 0
-        for key, data in manuscripts.items():
-            if data.get("archived"):
-                cleaned[key] = data
+    def _note_missing(self, records: Dict, touched: set, sites: set, now: str) -> tuple[Dict, List[Dict]]:
+        """Ongoing papers that are gone from a list that was read: (records, mails).
+
+        The time counts from the first look without the paper. `last_checked`
+        cannot say that: the file is only committed when something changes, so
+        after a quiet month it is a month old for every paper, and one failed
+        sign-in would have thrown them all away.
+        """
+        kept: Dict = {}
+        changes: List[Dict] = []
+        moment = self._parse_time(now)
+        for key, record in records.items():
+            if not isinstance(record, dict) or key in touched or record.get("archived") or site_of(record.get("url")) not in sites:
+                kept[key] = record
                 continue
-            last_checked = self._parse_time(data.get("last_checked"))
-            if last_checked is None or last_checked >= threshold:
-                cleaned[key] = data
-            else:
-                removed += 1
-        if removed:
-            print(f"Removed {removed} stale active manuscript record(s).")
-        return cleaned
+            since = self._parse_time(record.get("missing_since"))
+            record = kept[key] = {**record, "missing_since": record["missing_since"] if since else now}
+            gone = moment - since if since else timedelta()
+            label = self.describe(record.get("id"), record.get("title"))
+            if gone >= timedelta(hours=MISSING_NOTICE_HOURS) and not record.get("missing_told"):
+                record["missing_told"] = True
+                print(f"No longer listed since {record['missing_since']}: {label}")
+                if not self._is_silent_first_seen_status(record.get("status")):
+                    changes.append({**self._change_item(record, record.get("title"), record.get("status"), "", now), "missing": True})
+            if 0 < Config.RETENTION_DAYS <= gone.days:
+                print(f"Removed after {gone.days} days off the list: {label}")
+                del kept[key]
+        return kept, changes
 
     @staticmethod
     def _first_seen_old_status() -> str:
@@ -436,10 +514,16 @@ class ManuscriptStorage:
             view[key] = cleaned
         return view
 
-    def plan(self, new_manuscripts: List[Dict]) -> PlanResult:
-        """Compare a fresh fetch with stored state without touching the disk."""
+    def plan(self, new_manuscripts: List[Dict], read: Iterable[str] = (), unread: Iterable[str] = ()) -> PlanResult:
+        """Compare a fresh fetch with stored state without touching the disk.
+
+        `read` are addresses whose list was read even though it was empty, and
+        `unread` those that failed: there, a paper that is not found is not gone.
+        """
         old_data = self.load_manuscripts()
-        by_id, by_title = self._build_index(old_data)
+        index = self._build_index(old_data)
+        sites = {site_of(item.get("url")) for item in new_manuscripts} | set(map(site_of, read))
+        sites -= set(map(site_of, unread))
 
         updated: Dict = {key: value for key, value in old_data.items()}
         changes: List[Dict] = []
@@ -447,8 +531,18 @@ class ManuscriptStorage:
         stale_ids: List[str] = []
         fetched = 0
         seen: set[str] = set()
+        touched: set[str] = set()
 
-        for manuscript in new_manuscripts:
+        def put(record: Dict, old_key: str | None) -> None:
+            key = self._record_key(record)
+            if old_key and old_key != key:
+                updated.pop(old_key, None)
+            updated[key] = record
+            touched.add(key)
+            self._index(index, key, record)
+
+        # Rows with a number first: they decide what a row without one can be.
+        for manuscript in sorted(new_manuscripts, key=lambda item: not self.has_number(item.get("id"), item.get("title"))):
             source = self._source(manuscript.get("source"))
             manuscript_id = str(manuscript.get("id", "")).strip()
             identity = self._identity_title(manuscript.get("title"))
@@ -457,14 +551,15 @@ class ManuscriptStorage:
                 continue
             seen.add(dedupe_key)
 
-            old_key = by_id.get((source.lower(), manuscript_id.lower())) if manuscript_id else None
-            if old_key is None and not manuscript_id and identity:
-                # Title matching is only a fallback for rows the portal renders
-                # without a manuscript number. When the number is present it is
-                # authoritative: 26-TIE-0002 is a NEW submission even though its
-                # title is identical to the already-rejected 26-TIE-0001.
-                old_key = by_title.get((source.lower(), identity))
+            old_key, ignored = self._find_record(manuscript, updated, index, touched)
+            if ignored:
+                continue
             old_record = updated.get(old_key) if old_key else None
+            if old_record:
+                old_record = {key: value for key, value in old_record.items() if key not in ("missing_since", "missing_told")}
+                if not self.has_number(manuscript_id, manuscript.get("title")) and old_record.get("id"):
+                    manuscript = {**manuscript, "id": old_record["id"]}
+                    manuscript_id = str(old_record["id"])
 
             raw_status = str(manuscript.get("status", "")).strip()
             title = self._display_title(manuscript.get("title", "Untitled"))
@@ -478,10 +573,7 @@ class ManuscriptStorage:
                         "last_checked": current_time,
                         "stale": True,
                     }
-                    new_key = self._record_key(record)
-                    if old_key and old_key != new_key:
-                        updated.pop(old_key, None)
-                    updated[new_key] = record
+                    put(record, old_key)
                     stale_ids.append(str(old_record.get("id", "")) or title)
                     continue
                 record = {
@@ -495,7 +587,7 @@ class ManuscriptStorage:
                     "archived": False,
                     "stale": True,
                 }
-                updated[self._record_key(record)] = record
+                put(record, None)
                 stale_ids.append(record["id"])
                 continue
 
@@ -519,10 +611,7 @@ class ManuscriptStorage:
                     "last_seen_status": current_status,
                     "last_checked": current_time,
                 }
-                new_key = self._record_key(record)
-                if old_key and old_key != new_key:
-                    updated.pop(old_key, None)
-                updated[new_key] = record
+                put(record, old_key)
                 continue
 
             history: List[Dict] = []
@@ -579,11 +668,10 @@ class ManuscriptStorage:
                     f"({self.mask(current_status)}) archived_at={record['archived_at']} "
                     f"first_seen={record['first_seen']}"
                 )
-            new_key = self._record_key(record)
-            if old_key and old_key != new_key:
-                updated.pop(old_key, None)
-            updated[new_key] = record
+            put(record, old_key)
 
+        updated, gone = self._note_missing(updated, touched, sites, current_time)
+        changes.extend(gone)
         for change in changes:
             if change["is_new"]:
                 change["same_title"] = self._same_title(change, updated)
@@ -595,8 +683,7 @@ class ManuscriptStorage:
             )
 
         merged = self._merge_duplicate_records(updated)
-        cleaned = self._cleanup_old_records(merged, Config.RETENTION_DAYS)
-        cleaned = {key: self._with_timeline(record) for key, record in cleaned.items()}
+        cleaned = {key: self._with_timeline(record) for key, record in merged.items()}
         meaningful = self._meaningful_view(cleaned) != self._meaningful_view(
             self._merge_duplicate_records(old_data)
         )

@@ -6,6 +6,7 @@ import unittest
 import unittest.mock
 from datetime import datetime, timedelta, timezone
 
+from clock import STAMP
 from config import Config
 from storage import ManuscriptStorage
 
@@ -344,6 +345,136 @@ class StorageChangeTests(unittest.TestCase):
         stored = self._read()
         self.assertEqual(len(stored), 1)
         self.assertIn(":id:", next(iter(stored)))
+
+    # ------------------------------------------------ rows without a number
+    TITLE = "A Study of Testable Things in 5G Networks"
+
+    def nameless(self, status="Submitted to Journal", title=TITLE, **more):
+        """A row whose number is not there (yet): the monitor puts the title in its place."""
+        return {**manuscript(title=title, status=status, manuscript_id=title[:80], source="Elsevier"), **more}
+
+    def numbered(self, number, status):
+        return manuscript(title=self.TITLE, status=status, manuscript_id=number, source="Elsevier")
+
+    def rounds(self, *rounds):
+        """[(id, old status, new status, is new)] of the mails, one list per round."""
+        told = []
+        for rows in rounds:
+            result = self.storage.plan(rows)
+            self.storage.apply(result)
+            told.append([(change["id"], change["old_status"], change["new_status"], change["is_new"]) for change in result.changes])
+        return told
+
+    def test_a_resubmission_waiting_for_its_number_is_announced_once(self):
+        # It was folded into the rejected paper of the same title after every run,
+        # and therefore new again in the next one: a mail every four hours.
+        old = self.numbered("APEN-D-26-00001", "Reject")
+        first = self.rounds([old], [old, self.nameless()], [old, self.nameless()], [old, self.nameless(status="With Editor")])
+        self.assertEqual([len(told) for told in first], [1, 1, 0, 1])
+        # The number arrives: the same paper, not a third one.
+        self.assertEqual(self.rounds([old, self.numbered("APEN-D-26-00002", "With Editor")]), [[]])
+        stored = {record["id"]: record for record in self._read().values()}
+        self.assertEqual(sorted(stored), ["APEN-D-26-00001", "APEN-D-26-00002"])
+        self.assertTrue(stored["APEN-D-26-00001"]["archived"])
+        self.assertEqual([step["status"] for step in stored["APEN-D-26-00002"]["history"]], ["Submitted to Journal", "With Editor"])
+
+    def test_a_number_that_is_not_shown_once_changes_nothing(self):
+        paper = self.numbered("APEN-D-26-00001", "Under Review")
+        told = self.rounds([paper], [self.nameless(status="Under Review")], [paper], [self.nameless(status="Major Revision")], [paper])
+        self.assertEqual(told[1:3], [[], []])
+        self.assertEqual(told[3], [("APEN-D-26-00001", "Under Review", "Major Revision", False)])
+        self.assertEqual([record["id"] for record in self._read().values()], ["APEN-D-26-00001"])
+
+    def test_two_rows_about_one_paper_do_not_take_turns(self):
+        rows = [self.nameless(status="Submitted to Journal"), self.numbered("APEN-D-26-00001", "Major Revision")]
+        self.assertEqual([len(told) for told in self.rounds(rows, rows, rows[::-1])], [1, 0, 0])
+        self.assertEqual(len(self._read()), 1)
+
+    def test_an_ended_paper_without_its_number_is_still_the_ended_one(self):
+        ended = self.numbered("APEN-D-26-00001", "Reject")
+        self.assertEqual([len(told) for told in self.rounds([ended], [self.nameless(status="Reject")], [ended])], [1, 0, 0])
+        self.assertEqual(len(self._read()), 1)
+
+    def test_a_draft_gets_its_first_mail_when_it_is_submitted(self):
+        old = self.numbered("APEN-D-26-00001", "Reject")
+        draft = self.nameless(status="Incomplete")
+        told = self.rounds([draft], [draft, old], [draft, old], [old, self.numbered("APEN-D-26-00002", "Submitted to Journal")])
+        self.assertEqual([[(one[0], one[3]) for one in mails] for mails in told],
+                         [[], [("APEN-D-26-00001", True)], [], [("APEN-D-26-00002", True)]])
+
+    def test_the_same_title_in_another_journal_is_another_paper(self):
+        here = self.numbered("APEN-D-26-00001", "Under Review")
+        there = self.nameless(url="https://www.editorialmanager.com/other/")
+        self.assertEqual([len(told) for told in self.rounds([here], [here, there], [here, there])], [1, 1, 0])
+        self.assertEqual(len(self._read()), 2)
+
+    def test_merging_keeps_the_number_and_the_later_status(self):
+        number = {**self.numbered("APEN-D-26-00001", "Under Review"), "last_checked": "2026-10-01 00:00:00"}
+        title = {**self.nameless(status="Decision in Process"), "last_checked": "2026-10-02 00:00:00"}
+        for pair in ((number, title), (title, number)):
+            merged = ManuscriptStorage._prefer_record(*pair)
+            self.assertEqual((merged["id"], merged["status"]), ("APEN-D-26-00001", "Decision in Process"))
+
+    # ------------------------------------------------ papers that left the list
+    def age(self, hours):
+        """Pretend that everything in the file happened `hours` earlier."""
+        records = self._read()
+        for record in records.values():
+            for name in ("last_checked", "missing_since"):
+                if record.get(name):
+                    moment = datetime.strptime(record[name], STAMP) - timedelta(hours=hours)
+                    record[name] = moment.strftime(STAMP)
+        self._write(records)
+
+    def test_a_paper_that_left_the_list_is_told_once_after_a_day(self):
+        paper, other = manuscript(), manuscript(title="Another study of things", manuscript_id="26-TIE-0002")
+        self.rounds([paper, other])
+        self.assertEqual(self.rounds([other]), [[]], "one look says little")
+        self.assertIn("missing_since", self._read()["IEEE:id:26-tie-0001"])
+        self.age(25)
+        result = self.storage.plan([other])
+        self.assertEqual([(change["id"], change["old_status"], change["missing"]) for change in result.changes],
+                         [("26-TIE-0001", "Under Review", True)])
+        self.storage.apply(result)
+        self.age(25)
+        self.assertEqual(self.rounds([other], [paper, other]), [[], []])
+        self.assertFalse({"missing_since", "missing_told"} & set(self._read()["IEEE:id:26-tie-0001"]), "back on the list")
+
+    def test_a_paper_is_forgotten_a_month_after_it_left_the_list(self):
+        paper, other = manuscript(), manuscript(title="Another study of things", manuscript_id="26-TIE-0002")
+        self.rounds([paper, other], [other])
+        self.age(29 * 24)
+        self.rounds([other])
+        self.assertEqual(len(self._read()), 2)
+        self.age(2 * 24)
+        self.rounds([other])
+        self.assertEqual([record["id"] for record in self._read().values()], ["26-TIE-0002"])
+
+    def test_only_a_list_that_was_read_can_lack_a_paper(self):
+        elsewhere = {**manuscript(title="Another study of things", manuscript_id="ASE-2026-0001"), "url": "https://mc.manuscriptcentral.com/t-ase"}
+        paper = manuscript()
+        self.rounds([paper, elsewhere])
+        self.age(40 * 24)
+        for options, missing in (
+            ({}, False),
+            ({"read": ["https://mc.manuscriptcentral.com/t-ase"]}, True),
+        ):
+            with self.subTest(options=options):
+                records = self.storage.plan([paper], **options).manuscripts
+                self.assertEqual(len(records), 2)
+                self.assertEqual("missing_since" in records["IEEE:id:ase-2026-0001"], missing)
+
+    def test_two_accounts_at_one_journal_and_one_cannot_sign_in(self):
+        mine, theirs = manuscript(), manuscript(title="Another study of things", manuscript_id="26-TIE-0002")
+        self.rounds([mine, theirs])
+        both = ["https://mc.manuscriptcentral.com/journal"]
+        self.assertNotIn("missing_since", self.storage.plan([mine], read=both, unread=both).manuscripts["IEEE:id:26-tie-0002"])
+        self.assertIn("missing_since", self.storage.plan([mine], read=both).manuscripts["IEEE:id:26-tie-0002"])
+
+    def test_an_ended_paper_may_leave_the_list(self):
+        self.rounds([manuscript(status="Accept"), manuscript(manuscript_id="26-TIE-0002", title="Another study of things")])
+        self.age(40 * 24)
+        self.assertFalse(self.storage.plan([manuscript(manuscript_id="26-TIE-0002", title="Another study of things")]).meaningful)
 
     def test_empty_fetch_does_not_delete_records(self):
         self.storage.apply(self.storage.plan([manuscript()]))
